@@ -46,6 +46,10 @@ const call = (name, args) => ({
   content: null,
   toolCalls: [{ id: `demo-${++callSeq}`, name, arguments: args }],
 });
+const calls = (items) => ({
+  content: null,
+  toolCalls: items.map(([name, args]) => ({ id: `demo-${++callSeq}`, name, arguments: args })),
+});
 const answer = (content) => ({ content, toolCalls: [] });
 
 export class FakeLLM {
@@ -79,7 +83,10 @@ export class FakeLLM {
 
     if (!byName.fetch_issues) {
       const { owner, repo } = parseRepo(userText);
-      return call('fetch_issues', { owner, repo, limit: 12 });
+      return calls([
+        ['fetch_issues', { owner, repo, limit: 12 }],
+        ['fetch_repo_labels', { owner, repo }],
+      ]);
     }
     if (byName.fetch_issues.error) {
       return answer(
@@ -106,6 +113,7 @@ export class FakeLLM {
     return answer(buildReport({
       repository: byName.fetch_issues.repository,
       source: byName.fetch_issues.source,
+      repoLabels: byName.fetch_repo_labels?.labels ?? [],
       triaged,
       security: byName.security_review,
       drafts: byName.reply_drafter,
@@ -155,6 +163,12 @@ export class FakeLLM {
     const results = toolResults(messages);
     const byName = Object.fromEntries(results.map((r) => [r.name, r.data]));
     const input = lastUserJson(messages);
+    if (!byName.vuln_pattern_scanner && !byName.dependency_auditor) {
+      return calls([
+        ['vuln_pattern_scanner', { issues: input.issues ?? [] }],
+        ['dependency_auditor', { repository: input.repository ?? 'demo/sample' }],
+      ]);
+    }
     if (!byName.vuln_pattern_scanner) {
       return call('vuln_pattern_scanner', { issues: input.issues ?? [] });
     }
@@ -229,7 +243,20 @@ function mergeByNumber(base, extra) {
   return base.map((item) => ({ ...item, ...(byNumber.get(item.number) ?? {}) }));
 }
 
-function buildReport({ repository, source, triaged, security, drafts }) {
+function suggestLabels(issue, repoLabels) {
+  const taxonomy = new Set((repoLabels ?? []).map((l) => String(l)));
+  const find = (...candidates) => candidates.find((c) => taxonomy.has(c));
+  const picked = [];
+  if (issue.category === 'docs') picked.push(find('documentation', 'docs') ?? 'documentation');
+  else if (issue.category === 'feature') picked.push(find('enhancement', 'feature') ?? 'enhancement');
+  else picked.push(find(issue.category) ?? issue.category);
+  if ((issue.priority === 'P0' || issue.priority === 'P1') && taxonomy.has('priority: high')) {
+    picked.push('priority: high');
+  }
+  return picked.map((l) => `\`${l}\``).join(' ');
+}
+
+function buildReport({ repository, source, repoLabels = [], triaged, security, drafts }) {
   const counts = {};
   for (const i of triaged) counts[i.category] = (counts[i.category] ?? 0) + 1;
   const lines = [
@@ -238,11 +265,12 @@ function buildReport({ repository, source, triaged, security, drafts }) {
     `Data source: ${source === 'sample-data' ? 'bundled sample data' : 'live GitHub API'} · ${triaged.length} open issues · ` +
       Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(', '),
     '',
-    '| Issue | Category | Priority | Title |',
-    '|---|---|---|---|',
+    '| Issue | Category | Priority | Suggested labels | Title |',
+    '|---|---|---|---|---|',
     ...[...triaged]
       .sort((a, b) => (a.priority ?? 'P9').localeCompare(b.priority ?? 'P9'))
-      .map((i) => `| #${i.number} | ${i.category} | ${i.priority ?? '-'} | ${i.title.replace(/\|/g, '\\|')} |`),
+      .map((i) =>
+        `| #${i.number} | ${i.category} | ${i.priority ?? '-'} | ${suggestLabels(i, repoLabels)} | ${i.title.replace(/\|/g, '\\|')} |`),
   ];
   if (security) {
     lines.push('', '## Security review (peer network)', '');

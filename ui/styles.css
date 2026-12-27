@@ -273,11 +273,12 @@ button:disabled { opacity: .55; cursor: wait; }
 }
 
 /* Report & pills */
-.report { min-height: 180px; overflow-wrap: anywhere; }
+.report { min-height: 180px; overflow-wrap: anywhere; overflow-x: auto; }
 .report-actions button { font-size: 12px; padding: 4px 10px; }
-.report table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0; }
+.report table { border-collapse: collapse; width: 100%; font-size: 12.5px; margin: 10px 0; }
 .report th, .report td { border: 1px solid var(--border-soft); padding: 6px 8px; text-align: left; }
-.report th { background: var(--panel-2); font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; }
+.report td code { white-space: nowrap; display: inline-block; margin: 1px 2px 1px 0; font-size: 11px; }
+.report th { background: var(--panel-2); font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; white-space: nowrap; }
 .report tr:nth-child(even) td { background: rgba(255, 255, 255, .015); }
 .report h1 { font-size: 19px; margin: 6px 0 8px; }
 .report h2 { font-size: 15.5px; margin-top: 18px; }
@@ -357,6 +358,35 @@ button:disabled { opacity: .55; cursor: wait; }
 .notice-card.warn { border-color: rgba(240, 180, 41, .5); }
 .notice-card.danger { border-color: rgba(255, 123, 114, .5); }
 .notice-card p { margin: 6px 0 10px; }
+
+.trust-receipt {
+  margin-top: 14px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-soft);
+  font-size: 11.5px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+.trust-receipt code {
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+.receipt-tag {
+  font-weight: 700;
+  color: var(--accent-2);
+  text-transform: uppercase;
+  font-size: 10.5px;
+  letter-spacing: .3px;
+}
 
 /* Private context boundary */
 .sly {

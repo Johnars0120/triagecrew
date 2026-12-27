@@ -6,10 +6,11 @@ import { EventBus } from '../runtime/events.js';
 import { Budget, BudgetExceededError } from '../runtime/budget.js';
 import { ConsentManager, ConsentDeniedError } from '../runtime/consent.js';
 import { filterSlyData } from '../runtime/sly-data.js';
-import { SiteActionRegistry, registerGitHubActions } from '../runtime/site-actions.js';
+import { SiteActionRegistry, registerGitHubActions, sanitizeRepoPath, ActionError } from '../runtime/site-actions.js';
 import { loadNetworkFromSite, loadPeerNetwork, derivePeerBase } from '../runtime/manifest-loader.js';
 import { validateNetwork, ValidationError } from '../runtime/validator.js';
 import { runNetwork, RunCancelledError } from '../runtime/agent-loop.js';
+import { buildTrustReceipt } from '../runtime/receipt.js';
 import { FakeLLM } from '../runtime/fake-llm.js';
 import { OpenAICompatibleLLM } from '../runtime/llm-client.js';
 import { Graph } from './graph.js';
@@ -35,6 +36,8 @@ let settings = loadSettings();
 let localNetwork = null;
 let links = null;
 let lastReportMarkdown = '';
+let lastBudgetSnapshot = null;
+let runEventsStart = 0;
 
 const DEFAULT_SLY_ALLOW_RULES = { security_review: ['preferred_language'] };
 
@@ -265,12 +268,52 @@ function buildContext(signal) {
 
 // --- Boot: load local network through the same path peers use ---------------
 
+function renderReceipt() {
+  const el = $('#trust-receipt');
+  const receipt = buildTrustReceipt(events.log.slice(runEventsStart), lastBudgetSnapshot);
+  const origins = receipt.originsContacted.length
+    ? receipt.originsContacted.join(', ')
+    : 'none';
+  const shared = receipt.privateContext.flatMap((p) => p.sent);
+  const withheldCount = receipt.privateContext.reduce((n, p) => n + p.withheld.length, 0);
+  const consentLabel = receipt.consent.denied.length
+    ? `denied (${receipt.consent.denied.length})`
+    : receipt.consent.granted.length
+      ? `granted (${receipt.consent.granted.length})`
+      : receipt.consent.remembered.length
+        ? `remembered (${receipt.consent.remembered.length})`
+        : 'none needed';
+  const budgetText = receipt.budget
+    ? `${receipt.budget.invocations}/${receipt.budget.maxInvocations} invocations · ${(receipt.budget.elapsedMs / 1000).toFixed(1)}s`
+    : 'n/a';
+  el.hidden = false;
+  el.innerHTML =
+    `<span class="receipt-tag">Trust receipt</span>` +
+    `<span>Spec: <code>${escapeHtml(receipt.spec)}</code></span>` +
+    `<span>Origins: <code>${escapeHtml(origins)}</code></span>` +
+    `<span>Consent: <code>${escapeHtml(consentLabel)}</code></span>` +
+    `<span>sly_data: <code>${escapeHtml(shared.length ? shared.join(', ') : 'nothing')}</code> sent / <code>${withheldCount}</code> withheld</span>` +
+    `<span>Budget: <code>${escapeHtml(budgetText)}</code></span>`;
+}
+
+function applyUrlParams() {
+  const params = new URLSearchParams(location.search);
+  const repo = params.get('repo')?.trim();
+  if (repo) $('#repo-input').value = repo;
+  const peer = params.get('peer')?.trim();
+  if (peer && /^https?:\/\//i.test(peer)) {
+    $('#peer-input').value = peer;
+    $('#peer-details').open = true;
+  }
+}
+
 async function boot() {
+  applyUrlParams();
   try {
     links = await (await fetch('links.json')).json();
     const knownPeers = Object.keys(links.networks?.maintainer_triage ?? {});
     localNetwork = await loadNetworkFromSite({
-      base: location.href.replace(/\/[^/]*$/, ''),
+      base: `${location.origin}${location.pathname.replace(/\/[^/]*$/, '')}`,
       name: 'maintainer_triage',
       knownPeers,
       knownActions: actions.names(),
@@ -297,7 +340,10 @@ async function runTriage(overrideRepo) {
   setRunningState(true);
   timeline.clear();
   graph.resetPeers();
+  runEventsStart = events.log.length;
+  lastBudgetSnapshot = null;
   $('#report-actions').hidden = true;
+  $('#trust-receipt').hidden = true;
   try {
     const ctx = buildContext(runAbort.signal);
     activeBudget = ctx.budget;
@@ -309,8 +355,10 @@ async function runTriage(overrideRepo) {
       `Triage the GitHub repository ${repo}. Fetch its open issues and produce the triage report.`,
     );
     showReport(report);
-    renderBudget(ctx.budget.snapshot());
+    lastBudgetSnapshot = ctx.budget.snapshot();
+    renderBudget(lastBudgetSnapshot);
     events.emit('run.finished', {});
+    renderReceipt();
   } catch (err) {
     if (err instanceof RunCancelledError || err?.name === 'AbortError') {
       events.emit('run.cancelled', {});
@@ -320,7 +368,13 @@ async function runTriage(overrideRepo) {
       showErrorCard(err, { repo });
     }
   } finally {
-    if (activeBudget) renderBudget(activeBudget.snapshot());
+    if (activeBudget) {
+      lastBudgetSnapshot = activeBudget.snapshot();
+      renderBudget(lastBudgetSnapshot);
+    }
+    if (events.log.slice(runEventsStart).some((e) => e.type === 'peer.loaded' || e.type === 'consent.denied')) {
+      renderReceipt();
+    }
     activeBudget = null;
     runAbort = null;
     timeline.stopLive();
@@ -339,7 +393,10 @@ async function runPeerFromUrl() {
   runAbort = new AbortController();
   setRunningState(true);
   timeline.clear();
+  runEventsStart = events.log.length;
+  lastBudgetSnapshot = null;
   $('#report-actions').hidden = true;
+  $('#trust-receipt').hidden = true;
   try {
     const { origin, name } = derivePeerBase(url);
     const ctx = buildContext(runAbort.signal);
@@ -379,8 +436,10 @@ async function runPeerFromUrl() {
     if (Object.keys(sent).length > 0) payload._private_context = sent;
     const result = await runNetwork(ctx, { ...peer, name }, JSON.stringify(payload));
     showReport(formatPeerResult(name, origin, result));
-    renderBudget(ctx.budget.snapshot());
+    lastBudgetSnapshot = ctx.budget.snapshot();
+    renderBudget(lastBudgetSnapshot);
     events.emit('run.finished', {});
+    renderReceipt();
   } catch (err) {
     if (err instanceof RunCancelledError || err?.name === 'AbortError') {
       events.emit('run.cancelled', {});
@@ -390,7 +449,10 @@ async function runPeerFromUrl() {
       showErrorCard(err, { repo });
     }
   } finally {
-    if (activeBudget) renderBudget(activeBudget.snapshot());
+    if (activeBudget) {
+      lastBudgetSnapshot = activeBudget.snapshot();
+      renderBudget(lastBudgetSnapshot);
+    }
     activeBudget = null;
     runAbort = null;
     timeline.stopLive();
@@ -473,6 +535,25 @@ async function runSelfTests() {
     denied = err instanceof ConsentDeniedError;
   }
   results.push({ name: 'Denied origin blocked', pass: denied });
+
+  check('Private context deny-by-default (sly_data)', () => {
+    const { sent, withheld } = filterSlyData(
+      { api_key: 'sk-x', preferred_language: 'en', user_note: 'secret' },
+      'security_review',
+      { other_network: ['api_key'], security_review: ['preferred_language'] },
+    );
+    if (Object.keys(sent).join(',') !== 'preferred_language') {
+      throw new Error(`unexpected sent fields: ${Object.keys(sent).join(', ')}`);
+    }
+    if (!withheld.includes('api_key') || !withheld.includes('user_note')) {
+      throw new Error(`expected api_key & user_note withheld, got: ${withheld.join(', ')}`);
+    }
+  });
+
+  check('Repository path traversal blocked (fetch_repo_file)', () => {
+    expectThrow(() => sanitizeRepoPath('../secret'), ActionError);
+    expectThrow(() => sanitizeRepoPath('/etc/passwd'), ActionError);
+  });
 
   const passed = results.filter((r) => r.pass).length;
   const pill = $('#selftest-status');
@@ -579,6 +660,7 @@ $('#export-btn').addEventListener('click', () => {
     model: settings.mode === 'byok' ? (settings.model || '') : 'demo-simulated',
     repository: $('#repo-input').value.trim() || 'demo/sample',
     network: localNetwork?.name ?? 'maintainer_triage',
+    receipt: buildTrustReceipt(events.log.slice(runEventsStart), lastBudgetSnapshot),
     events: events.log,
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
