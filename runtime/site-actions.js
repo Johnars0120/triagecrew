@@ -61,7 +61,7 @@ async function githubJson(path, fetchFn) {
   return res.json();
 }
 
-export function registerGitHubActions(registry, fetchFn = fetch) {
+export function registerGitHubActions(registry, fetchFn = (...args) => fetch(...args)) {
   registry.register({
     name: 'fetch_issues',
     purpose: 'Fetch open issues for a public GitHub repository',

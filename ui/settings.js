@@ -63,6 +63,11 @@ export function renderSettings(container, onChange) {
     settings.baseUrl = baseUrl.value.trim();
     settings.model = model.value.trim();
     settings.apiKey = apiKey.value.trim();
+    // Manual edits that diverge from the preset become a custom profile.
+    const p = ROUTER_PRESETS[settings.preset];
+    if (p && settings.preset !== 'custom' && settings.baseUrl !== p.baseUrl) {
+      settings.preset = 'custom';
+    }
     saveSettings(settings);
     apply();
     onChange(settings);

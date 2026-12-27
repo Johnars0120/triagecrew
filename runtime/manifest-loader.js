@@ -63,7 +63,7 @@ async function fetchJson(url, fetchFn, what) {
  * Load and validate a network from a site base + network name.
  * Used for both the local site and peer sites (same code path).
  */
-export async function loadNetworkFromSite({ base, name, fetchFn = fetch, knownPeers = [], knownActions = [] }) {
+export async function loadNetworkFromSite({ base, name, fetchFn = (...args) => fetch(...args), knownPeers = [], knownActions = [] }) {
   const manifestUrl = `${base.replace(/\/$/, '')}/agent-manifest.json`;
   const manifest = await fetchJson(manifestUrl, fetchFn, 'agent manifest');
   const entry = selectNetwork(manifest, name);

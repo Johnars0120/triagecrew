@@ -22,7 +22,7 @@ export const ROUTER_PRESETS = {
 };
 
 export class OpenAICompatibleLLM {
-  constructor({ baseUrl, model, apiKey, fetchFn = fetch }) {
+  constructor({ baseUrl, model, apiKey, fetchFn = (...args) => fetch(...args) }) {
     if (!baseUrl) throw new LLMError('BYOK router base URL is not configured');
     if (!model) throw new LLMError('BYOK model is not configured');
     if (!apiKey) throw new LLMError('BYOK API key is missing — add one in settings or switch to Demo mode');

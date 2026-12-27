@@ -91,7 +91,7 @@ function buildContext() {
     budget: new Budget(),
     consent,
     links,
-    fetchFn: fetch,
+    fetchFn: (...args) => fetch(...args),
     slyData: {
       preferred_language: 'en',
       user_note: 'Maintainer prefers concise replies.',
