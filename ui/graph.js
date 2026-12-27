@@ -39,7 +39,7 @@ export class Graph {
         } else if (target && !peer) {
           // Symbolic peer reference: placeholder node until the peer loads.
           if (!this.nodes.has(target)) {
-            this.nodes.set(target, { x: 570, y: 150, peer: true, placeholder: true });
+            this.nodes.set(target, { x: 640, y: 150, peer: true, placeholder: true });
           }
           this.edges.push({ from: agent.name, to: target, peerLink: true });
         }
