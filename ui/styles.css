@@ -544,3 +544,5 @@ dialog code { background: var(--bg); padding: 2px 6px; border-radius: 4px; }
 .pg-ok { color: var(--accent-2); }
 .pg-bad { color: var(--danger); }
 .pg-problems { margin: 4px 0 0; padding-left: 18px; color: var(--muted); }
+#playground-details .row { flex-wrap: wrap; }
+#playground-details .row button { flex: 1 1 auto; min-width: 0; }

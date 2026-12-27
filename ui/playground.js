@@ -119,6 +119,9 @@ export function initPlayground({ actions, knownPeers, runEditedNetwork }) {
     }
     validate();
   })();
+
+  // links.json loads async in app boot; re-validate once peers are known.
+  return { refresh: validate };
 }
 
 function escapeHtml(text) {

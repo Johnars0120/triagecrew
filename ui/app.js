@@ -776,10 +776,10 @@ async function runEditedNetwork(definition) {
   }
 }
 
-initPlayground({
+const playground = initPlayground({
   actions,
   knownPeers: () => Object.keys(links?.networks?.maintainer_triage ?? {}),
   runEditedNetwork,
 });
 
-boot();
+boot().then(() => playground.refresh());
