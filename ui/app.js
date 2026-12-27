@@ -24,6 +24,13 @@ const timeline = new Timeline($('#timeline'), $('#sly-panel'));
 let settings = loadSettings();
 let localNetwork = null;
 let links = null;
+let lastReportMarkdown = '';
+
+function showReport(markdown) {
+  lastReportMarkdown = markdown;
+  $('#report').innerHTML = renderMarkdown(markdown);
+  $('#report-actions').hidden = false;
+}
 
 events.on('*', (event) => {
   timeline.handle(event);
@@ -122,6 +129,7 @@ async function runTriage() {
   const repo = $('#repo-input').value.trim() || 'demo/sample';
   const btn = $('#run-btn');
   btn.disabled = true;
+  btn.textContent = 'Running…';
   timeline.clear();
   graph.boundaries = [];
   try {
@@ -132,13 +140,14 @@ async function runTriage() {
       localNetwork,
       `Triage the GitHub repository ${repo}. Fetch its open issues and produce the triage report.`,
     );
-    $('#report').innerHTML = renderMarkdown(report);
+    showReport(report);
     events.emit('run.finished', {});
   } catch (err) {
     events.emit('run.failed', { message: err.message });
     showError(err.message);
   } finally {
     btn.disabled = false;
+    btn.textContent = 'Run triage';
     graph.setActive(null);
   }
 }
@@ -169,9 +178,7 @@ async function runPeerFromUrl() {
       { ...peer, name },
       JSON.stringify({ repository: repo, input: `Triage repository ${repo}` }),
     );
-    $('#report').innerHTML = renderMarkdown(
-      `# Peer network result — ${name}\n\n\`\`\`\n${result}\n\`\`\``,
-    );
+    showReport(`# Peer network result — ${name}\n\n\`\`\`\n${result}\n\`\`\``);
     events.emit('run.finished', {});
   } catch (err) {
     events.emit('run.failed', { message: err.message });
@@ -312,6 +319,25 @@ function renderMarkdown(md) {
 
 $('#run-btn').addEventListener('click', runTriage);
 $('#peer-btn').addEventListener('click', runPeerFromUrl);
+$('#repo-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') runTriage();
+});
+$('#peer-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') runPeerFromUrl();
+});
+$('#copy-report-btn').addEventListener('click', async (e) => {
+  await navigator.clipboard.writeText(lastReportMarkdown);
+  e.target.textContent = 'Copied ✓';
+  setTimeout(() => { e.target.textContent = 'Copy markdown'; }, 1500);
+});
+$('#download-report-btn').addEventListener('click', () => {
+  const blob = new Blob([lastReportMarkdown], { type: 'text/markdown' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'triagecrew-report.md';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
 $('#selftest-btn').addEventListener('click', runSelfTests);
 $('#export-btn').addEventListener('click', () => {
   const blob = new Blob([JSON.stringify(events.log, null, 2)], { type: 'application/json' });

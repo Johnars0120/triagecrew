@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TriageCrew — an open agentic website for OSS maintainers</title>
 <meta name="description" content="Issue triage by a portable agent network running in your browser, with cross-site security review. Built for the Open Agentic Web Challenge.">
+<meta name="theme-color" content="#0f141b">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='28' r='14' fill='%234cc2ff'/%3E%3Ccircle cx='24' cy='74' r='12' fill='%237ee787'/%3E%3Ccircle cx='76' cy='74' r='12' fill='%23f0b429'/%3E%3Cpath d='M50 42 L28 64 M50 42 L72 64' stroke='%2393a4b8' stroke-width='5'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="ui/styles.css">
 </head>
 <body>
@@ -64,6 +66,10 @@
     <h2>Agent network</h2>
     <div id="graph"></div>
     <h2>Report</h2>
+    <div class="row report-actions" id="report-actions" hidden>
+      <button id="copy-report-btn" class="ghost">Copy markdown</button>
+      <button id="download-report-btn" class="ghost">Download .md</button>
+    </div>
     <article id="report" class="report">
       <p class="hint">Run a triage to see the report here. Watch the graph and timeline:
         every delegation, consent decision, and boundary crossing is observable.</p>
@@ -100,5 +106,6 @@
 </dialog>
 
 <script type="module" src="ui/app.js"></script>
+<noscript><p style="padding:0 28px">TriageCrew runs agent networks in your browser and needs JavaScript enabled.</p></noscript>
 </body>
 </html>

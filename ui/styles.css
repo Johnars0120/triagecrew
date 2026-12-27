@@ -113,6 +113,8 @@ button:disabled { opacity: .5; cursor: wait; }
 .boundary-label { fill: var(--warn); font-size: 11px; }
 
 .report { min-height: 200px; }
+.report-actions { margin-bottom: 8px; }
+.report-actions button { font-size: 13px; padding: 4px 10px; }
 .report table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0; }
 .report th, .report td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; }
 .report th { background: var(--panel-2); }

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>maintainer_triage — agent network</title>
+<link rel="stylesheet" href="ui/styles.css">
+</head>
+<body>
+<main style="max-width:720px;margin:0 auto;padding:48px 24px;display:block">
+  <h1><code>maintainer_triage</code></h1>
+  <p class="hint">An agent network published by TriageCrew.</p>
+  <div class="panel">
+    <p>You reached this page through the network's <strong>peer URL</strong>. Per the
+      <a href="https://github.com/cognizant-ai-labs/agentic-web/blob/main/docs/worldwide_agentic_web_mvp_spec.md">
+      Open Agentic Web MVP spec</a>, a peer network is identified by a URL whose final
+      path component is the network name; caller sites fetch
+      <a href="agent-manifest.json"><code>agent-manifest.json</code></a> from the base
+      path, match the name <code>maintainer_triage</code> exactly, then load and
+      validate the <a href="networks/maintainer_triage.network.json">network definition</a>
+      and run it locally in the caller's browser — after user consent, under the
+      caller's router and limits.</p>
+    <p>Run it here: <a href="./">TriageCrew</a>, or compose it from any conforming
+      runtime with this URL:</p>
+    <p><code>https://johnars0120.github.io/triagecrew/maintainer_triage</code></p>
+  </div>
+  <p><a href="./">← TriageCrew home</a></p>
+</main>
+</body>
+</html>
