@@ -20,11 +20,15 @@ export async function runNetwork(ctx, network, input, depth = 0) {
 }
 
 async function runAgent(ctx, network, agent, input, depth) {
+  const startedAt = Date.now();
+  const networkName = network.name ?? 'local';
+  const origin = network.origin ?? 'local';
+
   ctx.budget.chargeInvocation(depth);
   ctx.events.emit('agent.invoked', {
     agent: agent.name,
-    network: network.name ?? 'local',
-    origin: network.origin ?? 'local',
+    network: networkName,
+    origin,
     depth,
   });
   ctx.events.emit('budget.updated', { budget: ctx.budget.snapshot() });
@@ -35,32 +39,68 @@ async function runAgent(ctx, network, agent, input, depth) {
   ];
   const tools = buildFunctionSchemas(ctx, network, agent);
 
-  for (let step = 0; step < MAX_STEPS_PER_AGENT; step++) {
-    const reply = await ctx.llm.chat({ messages, tools, agentName: agent.name });
-    if (!reply.toolCalls?.length) {
-      ctx.events.emit('agent.responded', { agent: agent.name, network: network.name ?? 'local', depth });
-      return reply.content ?? '';
-    }
-    messages.push({
-      role: 'assistant',
-      content: reply.content ?? null,
-      tool_calls: reply.toolCalls.map((tc) => ({
-        id: tc.id,
-        type: 'function',
-        function: { name: tc.name, arguments: JSON.stringify(tc.arguments ?? {}) },
-      })),
-    });
-    for (const toolCall of reply.toolCalls) {
-      const result = await dispatchToolCall(ctx, network, agent, toolCall, depth);
+  try {
+    for (let step = 0; step < MAX_STEPS_PER_AGENT; step++) {
+      ctx.budget.checkElapsed?.();
+      ctx.events.emit('agent.thinking', {
+        agent: agent.name,
+        network: networkName,
+        origin,
+        depth,
+        step: step + 1,
+      });
+      const reply = await ctx.llm.chat({ messages, tools, agentName: agent.name });
+      if (!reply.toolCalls?.length) {
+        const durationMs = Date.now() - startedAt;
+        ctx.events.emit('agent.responded', {
+          agent: agent.name,
+          network: networkName,
+          depth,
+          durationMs,
+        });
+        ctx.events.emit('budget.updated', { budget: ctx.budget.snapshot() });
+        return reply.content ?? '';
+      }
       messages.push({
-        role: 'tool',
-        tool_call_id: toolCall.id,
-        name: toolCall.name,
-        content: typeof result === 'string' ? result : JSON.stringify(result),
+        role: 'assistant',
+        content: reply.content ?? null,
+        tool_calls: reply.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: 'function',
+          function: { name: tc.name, arguments: JSON.stringify(tc.arguments ?? {}) },
+        })),
+      });
+
+      const batchSize = reply.toolCalls.length;
+      const results = await Promise.all(
+        reply.toolCalls.map((toolCall, idx) =>
+          dispatchToolCall(ctx, network, agent, toolCall, depth, {
+            batchIndex: idx + 1,
+            batchSize,
+          }),
+        ),
+      );
+      reply.toolCalls.forEach((toolCall, idx) => {
+        const result = results[idx];
+        messages.push({
+          role: 'tool',
+          tool_call_id: toolCall.id,
+          name: toolCall.name,
+          content: typeof result === 'string' ? result : JSON.stringify(result),
+        });
       });
     }
+    throw new Error(`Agent ${agent.name} exceeded ${MAX_STEPS_PER_AGENT} steps without finishing`);
+  } catch (err) {
+    ctx.events.emit('agent.failed', {
+      agent: agent.name,
+      network: networkName,
+      depth,
+      durationMs: Date.now() - startedAt,
+      message: err.message,
+    });
+    throw err;
   }
-  throw new Error(`Agent ${agent.name} exceeded ${MAX_STEPS_PER_AGENT} steps without finishing`);
 }
 
 function buildFunctionSchemas(ctx, network, agent) {
@@ -109,24 +149,33 @@ function buildFunctionSchemas(ctx, network, agent) {
   return schemas;
 }
 
-async function dispatchToolCall(ctx, network, agent, toolCall, depth) {
+async function dispatchToolCall(ctx, network, agent, toolCall, depth, { batchIndex = 1, batchSize = 1 } = {}) {
   const { name, arguments: args } = toolCall;
+  const parallelMeta = batchSize > 1 ? { parallel: { index: batchIndex, total: batchSize } } : {};
   try {
     // Internal agent delegation.
     if (network.agents.has(name)) {
-      ctx.events.emit('agent.delegated', { from: agent.name, to: name, depth });
+      ctx.events.emit('agent.delegated', { from: agent.name, to: name, depth, ...parallelMeta });
       return await runAgent(ctx, network, network.agents.get(name), JSON.stringify(args ?? {}), depth + 1);
     }
     // Registered site action.
     if (ctx.actions.names().includes(name)) {
-      ctx.events.emit('action.called', { action: name, args, by: agent.name });
+      const startedAt = Date.now();
+      ctx.events.emit('action.called', { action: name, args, by: agent.name, ...parallelMeta });
       const result = await ctx.actions.dispatch(name, args ?? {});
-      ctx.events.emit('action.completed', { action: name, by: agent.name });
+      ctx.events.emit('action.completed', {
+        action: name,
+        by: agent.name,
+        durationMs: Date.now() - startedAt,
+      });
       return result;
     }
     // Peer network: symbolic name resolved via links.json, or direct URL.
     const peerUrl = resolvePeerUrl(ctx, network, agent, name);
-    if (peerUrl) return await runPeerNetwork(ctx, peerUrl, name, args, depth);
+    if (peerUrl) {
+      ctx.events.emit('agent.delegated', { from: agent.name, to: name, depth, peer: true, ...parallelMeta });
+      return await runPeerNetwork(ctx, peerUrl, name, args, depth);
+    }
     return { error: `Unknown tool: ${name}` };
   } catch (err) {
     // Budget and consent failures stop the run visibly (fail closed);
@@ -170,6 +219,7 @@ async function runPeerNetwork(ctx, peerUrl, peerName, args, depth) {
     definitionUrl: peer.definitionUrl,
     agents: [...peer.agents.keys()],
   });
+  ctx.events.emit('budget.updated', { budget: ctx.budget.snapshot() });
 
   const { sent, withheld } = filterSlyData(ctx.slyData ?? {}, peerName, ctx.allowRules ?? {});
   ctx.events.emit('slydata.filtered', { destination: peerName, sent: Object.keys(sent), withheld });

@@ -13,13 +13,19 @@ import { OpenAICompatibleLLM } from '../runtime/llm-client.js';
 import { Graph } from './graph.js';
 import { Timeline } from './timeline.js';
 import { renderSettings, loadSettings } from './settings.js';
+import { renderMarkdown, escapeHtml } from './markdown.js';
 
 const $ = (sel) => document.querySelector(sel);
 
 const events = new EventBus();
 const actions = registerGitHubActions(new SiteActionRegistry());
 const graph = new Graph($('#graph'));
-const timeline = new Timeline($('#timeline'), $('#sly-panel'));
+let activeBudget = null;
+const timeline = new Timeline($('#timeline'), $('#sly-panel'), {
+  onTick: () => {
+    if (activeBudget) renderBudget(activeBudget.snapshot());
+  },
+});
 
 let settings = loadSettings();
 let localNetwork = null;
@@ -34,9 +40,14 @@ function showReport(markdown) {
 
 events.on('*', (event) => {
   timeline.handle(event);
-  if (event.type === 'agent.invoked') graph.setActive(event.agent);
+  if (event.type === 'agent.invoked') graph.markActive(event.agent);
+  if (event.type === 'agent.responded' || event.type === 'agent.failed') {
+    graph.markInactive(event.agent);
+  }
   if (event.type === 'budget.updated') renderBudget(event.budget);
-  if (event.type === 'peer.loaded') graph.setPeerAgents(event.agents, event.origin);
+  if (event.type === 'peer.loaded') {
+    graph.setPeerAgents(event.agents, event.origin, event.peer);
+  }
 });
 
 // --- Consent dialog ---------------------------------------------------------
@@ -131,9 +142,11 @@ async function runTriage() {
   btn.disabled = true;
   btn.textContent = 'Running…';
   timeline.clear();
-  graph.boundaries = [];
+  graph.resetPeers();
   try {
     const ctx = buildContext();
+    activeBudget = ctx.budget;
+    renderBudget(ctx.budget.snapshot());
     events.emit('run.started', { mode: settings.mode, input: `triage ${repo}` });
     const report = await runNetwork(
       ctx,
@@ -141,14 +154,18 @@ async function runTriage() {
       `Triage the GitHub repository ${repo}. Fetch its open issues and produce the triage report.`,
     );
     showReport(report);
+    renderBudget(ctx.budget.snapshot());
     events.emit('run.finished', {});
   } catch (err) {
     events.emit('run.failed', { message: err.message });
     showError(err.message);
   } finally {
+    if (activeBudget) renderBudget(activeBudget.snapshot());
+    activeBudget = null;
+    timeline.stopLive();
     btn.disabled = false;
     btn.textContent = 'Run triage';
-    graph.setActive(null);
+    graph.clearActive();
   }
 }
 
@@ -168,6 +185,8 @@ async function runPeerFromUrl() {
       'Your API key and private context stay in this browser.',
     );
     const ctx = buildContext();
+    activeBudget = ctx.budget;
+    renderBudget(ctx.budget.snapshot());
     ctx.budget.chargeRemoteCall();
     const peer = await loadPeerNetwork(url, { knownActions: actions.names() });
     events.emit('peer.loaded', {
@@ -179,13 +198,17 @@ async function runPeerFromUrl() {
       JSON.stringify({ repository: repo, input: `Triage repository ${repo}` }),
     );
     showReport(`# Peer network result — ${name}\n\n\`\`\`\n${result}\n\`\`\``);
+    renderBudget(ctx.budget.snapshot());
     events.emit('run.finished', {});
   } catch (err) {
     events.emit('run.failed', { message: err.message });
     showError(err.message);
   } finally {
+    if (activeBudget) renderBudget(activeBudget.snapshot());
+    activeBudget = null;
+    timeline.stopLive();
     btn.disabled = false;
-    graph.setActive(null);
+    graph.clearActive();
   }
 }
 
@@ -276,43 +299,6 @@ function renderBudget(budget) {
 
 function showError(message) {
   $('#report').innerHTML = `<p class="error">${escapeHtml(message)}</p>`;
-}
-
-function escapeHtml(text) {
-  return String(text).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
-}
-
-/** Tiny markdown renderer for agent reports (headings, tables, bold, lists). */
-function renderMarkdown(md) {
-  const lines = escapeHtml(md).split('\n');
-  const html = [];
-  let inTable = false;
-  let inList = false;
-  for (const line of lines) {
-    const bold = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    if (/^\|.*\|$/.test(line.trim())) {
-      const cells = line.trim().slice(1, -1).split('|').map((c) => c.trim());
-      if (cells.every((c) => /^-+$/.test(c))) continue;
-      if (!inTable) { html.push('<table>'); inTable = true; }
-      const tag = html[html.length - 1] === '<table>' ? 'th' : 'td';
-      html.push(`<tr>${cells.map((c) => `<${tag}>${c}</${tag}>`).join('')}</tr>`);
-      continue;
-    }
-    if (inTable) { html.push('</table>'); inTable = false; }
-    if (line.startsWith('# ')) html.push(`<h1>${bold.slice(2)}</h1>`);
-    else if (line.startsWith('## ')) html.push(`<h2>${bold.slice(3)}</h2>`);
-    else if (line.startsWith('- ')) {
-      if (!inList) { html.push('<ul>'); inList = true; }
-      html.push(`<li>${bold.slice(2)}</li>`);
-      continue;
-    } else if (line.trim()) html.push(`<p>${bold}</p>`);
-    if (inList && !line.startsWith('- ')) { html.push('</ul>'); inList = false; }
-  }
-  if (inTable) html.push('</table>');
-  if (inList) html.push('</ul>');
-  return html.join('\n');
 }
 
 // --- Wire up ----------------------------------------------------------------

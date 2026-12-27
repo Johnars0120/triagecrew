@@ -63,9 +63,13 @@ export function renderSettings(container, onChange) {
     settings.baseUrl = baseUrl.value.trim();
     settings.model = model.value.trim();
     settings.apiKey = apiKey.value.trim();
-    // Manual edits that diverge from the preset become a custom profile.
+    // Switching to BYOK with empty fields keeps the selected preset defaults
+    // instead of silently flipping the dropdown to "custom".
     const p = ROUTER_PRESETS[settings.preset];
-    if (p && settings.preset !== 'custom' && settings.baseUrl !== p.baseUrl) {
+    if (settings.mode === 'byok' && p && settings.preset !== 'custom' && !settings.baseUrl) {
+      settings.baseUrl = p.baseUrl;
+      if (!settings.model && p.model) settings.model = p.model;
+    } else if (p && settings.preset !== 'custom' && settings.baseUrl !== p.baseUrl) {
       settings.preset = 'custom';
     }
     saveSettings(settings);

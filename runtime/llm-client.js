@@ -3,9 +3,11 @@
 // Spec MVP 0.3 §4.
 
 export class LLMError extends Error {
-  constructor(message) {
+  constructor(message, { status = null, hint = null } = {}) {
     super(message);
     this.name = 'LLMError';
+    this.status = status;
+    this.hint = hint;
   }
 }
 
@@ -20,6 +22,90 @@ export const ROUTER_PRESETS = {
   doubao: { label: 'Doubao (Volcengine Ark)', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: '' },
   custom: { label: 'Custom (OpenAI-compatible)', baseUrl: '', model: '' },
 };
+
+function redactSecret(text, secret) {
+  if (!text || !secret) return text ?? '';
+  return String(text).split(secret).join('[REDACTED]');
+}
+
+function extractErrorSummary(detail, apiKey) {
+  const safe = redactSecret(detail, apiKey).trim();
+  if (!safe) return '';
+  try {
+    const parsed = JSON.parse(safe);
+    const msg = parsed?.error?.message ?? parsed?.message ?? (typeof parsed?.error === 'string' ? parsed.error : '');
+    if (msg) return redactSecret(String(msg), apiKey).slice(0, 240);
+  } catch {
+    // Not JSON; fall through to trimmed plain text.
+  }
+  return safe.slice(0, 240);
+}
+
+function hostFromUrl(baseUrl) {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return baseUrl || 'LLM router';
+  }
+}
+
+/**
+ * Format an HTTP failure from an OpenAI-compatible router into an actionable,
+ * secret-safe error message and hint.
+ */
+export function formatLLMHttpError({ status, detail = '', baseUrl = '', model = '', apiKey = '' }) {
+  const host = hostFromUrl(baseUrl);
+  const modelLabel = model ? ` for model "${model}"` : '';
+  const summary = extractErrorSummary(detail, apiKey);
+  const detailLine = summary ? `\nDetails: ${summary}` : '';
+
+  if (status === 401) {
+    const hint = 'Check that your BYOK API key is valid, active, and copied without extra spaces — or switch to Demo mode.';
+    return {
+      message: `API key rejected by ${host} (HTTP 401)${modelLabel}.\nHint: ${hint}${detailLine}`,
+      hint,
+    };
+  }
+  if (status === 402) {
+    const hint = 'Your account has insufficient balance or quota. Top up, switch to a free model (e.g. SiliconFlow "Qwen/Qwen3-8B" or GLM "glm-4-flash"), or switch to Demo mode.';
+    return {
+      message: `Insufficient balance on ${host} (HTTP 402)${modelLabel}.\nHint: ${hint}${detailLine}`,
+      hint,
+    };
+  }
+  if (status === 403) {
+    const hint = 'Your key may lack access to this model or region. Verify account permissions, pick another model, or switch to Demo mode.';
+    return {
+      message: `Access denied by ${host} (HTTP 403)${modelLabel}.\nHint: ${hint}${detailLine}`,
+      hint,
+    };
+  }
+  if (status === 404) {
+    const hint = 'Verify the router Base URL (usually ending in /v1) and that the model ID matches the provider catalog.';
+    return {
+      message: `Endpoint or model not found on ${host} (HTTP 404)${modelLabel}.\nHint: ${hint}${detailLine}`,
+      hint,
+    };
+  }
+  if (status === 429) {
+    const hint = 'Rate limit or quota reached. Wait a moment and retry, switch to a free/less congested model (e.g. SiliconFlow "Qwen/Qwen3-8B"), or switch to Demo mode.';
+    return {
+      message: `Rate limit exceeded on ${host} (HTTP 429)${modelLabel}.\nHint: ${hint}${detailLine}`,
+      hint,
+    };
+  }
+  if (status >= 500 && status <= 599) {
+    const hint = 'The router appears temporarily unavailable. Retry in a moment, try another router, or switch to Demo mode.';
+    return {
+      message: `LLM router error on ${host} (HTTP ${status})${modelLabel}.\nHint: ${hint}${detailLine}`,
+      hint,
+    };
+  }
+  return {
+    message: `LLM router ${host} returned HTTP ${status}${modelLabel}${summary ? `: ${summary}` : ''}`,
+    hint: null,
+  };
+}
 
 export class OpenAICompatibleLLM {
   constructor({ baseUrl, model, apiKey, fetchFn = (...args) => fetch(...args) }) {
@@ -53,13 +139,31 @@ export class OpenAICompatibleLLM {
         }),
       });
     } catch (err) {
-      throw new LLMError(`Could not reach LLM router at ${this.baseUrl}: ${err.message}`);
+      const safeErr = redactSecret(err.message, this.apiKey);
+      throw new LLMError(
+        `Could not reach LLM router at ${this.baseUrl}: ${safeErr}\n` +
+        'Hint: Check your internet connection, Base URL, and that the router allows browser CORS requests (or switch to Demo mode).',
+      );
     }
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
-      throw new LLMError(`LLM router returned HTTP ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`);
+      const { message, hint } = formatLLMHttpError({
+        status: res.status,
+        detail,
+        baseUrl: this.baseUrl,
+        model: this.model,
+        apiKey: this.apiKey,
+      });
+      throw new LLMError(message, { status: res.status, hint });
     }
     const data = await res.json();
+    if (data?.error) {
+      const summary = extractErrorSummary(
+        typeof data.error === 'string' ? data.error : JSON.stringify(data.error),
+        this.apiKey,
+      );
+      throw new LLMError(`LLM router returned an error: ${summary}`);
+    }
     const message = data.choices?.[0]?.message;
     if (!message) throw new LLMError('LLM router returned no choices');
     const toolCalls = (message.tool_calls ?? []).map((tc) => ({

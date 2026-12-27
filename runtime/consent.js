@@ -11,6 +11,9 @@ export class ConsentDeniedError extends Error {
 }
 
 export class ConsentManager {
+  #inFlight = new Map();
+  #queue = Promise.resolve();
+
   /**
    * @param {(req: {origin: string, purpose: string, details?: string}) => Promise<boolean>} askFn
    * @param {import('./events.js').EventBus} [events]
@@ -22,6 +25,32 @@ export class ConsentManager {
   }
 
   async request(origin, purpose, details) {
+    if (this.sessionApprovals.has(origin)) {
+      this.events?.emit('consent.remembered', { origin, purpose });
+      return true;
+    }
+
+    // Deduplicate concurrent requests for the same origin so parallel tool
+    // calls only open one consent dialog.
+    if (this.#inFlight.has(origin)) {
+      await this.#inFlight.get(origin);
+      this.events?.emit('consent.remembered', { origin, purpose });
+      return true;
+    }
+
+    // Serialize prompts across distinct origins so only one modal dialog is
+    // open at a time.
+    const pending = this.#queue.then(() => this.#promptOnce(origin, purpose, details));
+    this.#queue = pending.catch(() => {});
+    this.#inFlight.set(origin, pending);
+    try {
+      return await pending;
+    } finally {
+      this.#inFlight.delete(origin);
+    }
+  }
+
+  async #promptOnce(origin, purpose, details) {
     if (this.sessionApprovals.has(origin)) {
       this.events?.emit('consent.remembered', { origin, purpose });
       return true;

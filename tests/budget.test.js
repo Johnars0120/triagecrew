@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Budget, BudgetExceededError } from '../runtime/budget.js';
+import { Budget, BudgetExceededError, DEFAULT_LIMITS } from '../runtime/budget.js';
+
+test('default elapsed time limit is 300 seconds', () => {
+  assert.equal(DEFAULT_LIMITS.maxElapsedMs, 300_000);
+});
 
 test('invocation limit is enforced', () => {
   const budget = new Budget({ maxInvocations: 2 });
@@ -26,6 +30,14 @@ test('elapsed time limit is enforced', () => {
   const budget = new Budget({ maxElapsedMs: 500 }, () => now);
   now = 1600;
   assert.throws(() => budget.chargeInvocation(0), /elapsed time/);
+});
+
+test('checkElapsed enforces elapsed limit independently', () => {
+  let now = 0;
+  const budget = new Budget({ maxElapsedMs: 100 }, () => now);
+  budget.checkElapsed();
+  now = 101;
+  assert.throws(() => budget.checkElapsed(), BudgetExceededError);
 });
 
 test('snapshot reports counts and limits', () => {

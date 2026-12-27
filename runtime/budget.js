@@ -14,7 +14,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxDepth: 4,
   maxInvocations: 40,
   maxRemoteCalls: 6,
-  maxElapsedMs: 120_000,
+  maxElapsedMs: 300_000,
 });
 
 export class Budget {
@@ -42,6 +42,10 @@ export class Budget {
     if (this.counts.remoteCalls > this.limits.maxRemoteCalls) {
       throw new BudgetExceededError('remote calls', this.limits.maxRemoteCalls);
     }
+    this.#checkElapsed();
+  }
+
+  checkElapsed() {
     this.#checkElapsed();
   }
 
