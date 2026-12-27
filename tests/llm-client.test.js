@@ -93,3 +93,24 @@ test('HTTP 200 payload containing error object throws LLMError', async () => {
     /Model overloaded/,
   );
 });
+
+test('AbortSignal is forwarded and AbortError propagates unchanged', async () => {
+  const ac = new AbortController();
+  let seenSignal = null;
+  const llm = new OpenAICompatibleLLM({
+    baseUrl: 'https://api.example.com/v1',
+    model: 'test-model',
+    apiKey: 'sk-test',
+    fetchFn: async (_url, init) => {
+      seenSignal = init.signal;
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      throw err;
+    },
+  });
+  await assert.rejects(
+    llm.chat({ messages: [{ role: 'user', content: 'hi' }], signal: ac.signal }),
+    (err) => err.name === 'AbortError',
+  );
+  assert.equal(seenSignal, ac.signal);
+});

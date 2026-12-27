@@ -108,6 +108,9 @@ test('local network + loaded security_review peer are fully separated', () => {
     assert.ok(n.x >= b.x && n.x + NODE_W <= b.x + b.width, `${name} overflows boundary X`);
     assert.ok(n.y >= b.y + 30 && n.y + NODE_H <= b.y + b.height, `${name} overflows boundary Y`);
   }
+  assert.equal(layout.nodes.get('triage_coordinator').role, 'front agent');
+  assert.equal(layout.nodes.get('security_reviewer').role, 'peer front');
+  assert.equal(layout.nodes.get('vuln_pattern_scanner').role, 'peer agent');
 });
 
 test('multiple loaded peers stack cleanly with zero overlaps', () => {

@@ -12,15 +12,18 @@
 <body>
 <header>
   <div class="brand">
-    <h1>TriageCrew</h1>
+    <div class="brand-row">
+      <h1>TriageCrew</h1>
+      <span id="mode-indicator" class="badge demo">Demo mode</span>
+    </div>
     <p>An open agentic website for OSS maintainers — networks as data, your browser as the runtime, consent as the boundary.</p>
   </div>
-  <div class="header-meta">
-    <span id="mode-indicator" class="badge">Demo mode</span>
+  <nav class="header-meta" aria-label="Published artifacts">
     <a href="agent-manifest.json">agent-manifest.json</a>
     <a href="networks/maintainer_triage.network.json">network definition</a>
+    <a href="links.json">links.json</a>
     <a href="https://github.com/cognizant-ai-labs/agentic-web/blob/main/docs/worldwide_agentic_web_mvp_spec.md">MVP spec</a>
-  </div>
+  </nav>
 </header>
 
 <main>
@@ -31,59 +34,99 @@
       <input id="repo-input" type="text" value="demo/sample" spellcheck="false"
              placeholder="owner/repo">
       <button id="run-btn" class="primary">Run triage</button>
+      <button id="stop-btn" class="danger-ghost" hidden>Stop</button>
     </div>
     <div class="chips">
-      <button class="chip" data-repo="demo/sample">demo/sample (bundled data)</button>
-      <button class="chip" data-repo="mozilla-ai/otari">mozilla-ai/otari</button>
-      <button class="chip" data-repo="cognizant-ai-labs/agentic-web">cognizant-ai-labs/agentic-web</button>
+      <button class="chip" type="button" data-repo="demo/sample">demo/sample (bundled)</button>
+      <button class="chip" type="button" data-repo="mozilla-ai/otari">mozilla-ai/otari</button>
+      <button class="chip" type="button" data-repo="cognizant-ai-labs/agentic-web">agentic-web</button>
     </div>
-    <p class="hint">Demo mode simulates reasoning over real GitHub data — no key needed.
-      Add a BYOK key below for real LLM inference.</p>
+    <p class="hint">Demo mode simulates reasoning over real GitHub data — no key needed. Switch to BYOK below for real LLM inference.</p>
 
     <h2>Inference</h2>
     <div id="settings"></div>
 
-    <h2>Load any agentic website</h2>
-    <label for="peer-input">Peer network URL</label>
-    <div class="row">
-      <input id="peer-input" type="url" spellcheck="false"
-             placeholder="https://example.com/agents/network_name">
-      <button id="peer-btn">Load &amp; run</button>
-    </div>
-    <p class="hint">Paste another entrant's peer-network URL. It is fetched after your
-      consent, validated, and run locally under your router and limits.</p>
-
-    <h2>Conformance self-tests</h2>
-    <button id="selftest-btn">Run self-tests</button>
-    <ul id="selftest-results" class="selftest"></ul>
-
     <h2>Execution budget</h2>
-    <div id="budget-meter" class="budget">Not running</div>
-    <button id="export-btn" class="ghost">Export event log (JSON)</button>
+    <div id="budget-meter" class="budget">
+      <p class="hint budget-idle">Idle — limits enforce depth, invocations, remote calls, and elapsed time.</p>
+    </div>
+    <button id="export-btn" class="ghost full-btn" type="button">Export event log (JSON)</button>
+
+    <details class="collapsible" id="peer-details">
+      <summary>
+        <span>Load any agentic website</span>
+        <span class="summary-pill">interop</span>
+      </summary>
+      <div class="collapsible-body">
+        <label for="peer-input">Peer network URL</label>
+        <div class="row">
+          <input id="peer-input" type="url" spellcheck="false"
+                 placeholder="https://example.com/agents/network_name">
+          <button id="peer-btn" type="button">Load &amp; run</button>
+        </div>
+        <div class="chips">
+          <button class="chip" type="button" data-peer-url="https://cdn.jsdelivr.net/gh/Johnars0120/triagecrew-security@main/security_review">Use security_review (jsDelivr)</button>
+        </div>
+        <p class="hint">Fetches manifest and definition JSON after your consent, checks sly_data rules, validates, and runs locally under your router and limits.</p>
+      </div>
+    </details>
+
+    <details class="collapsible" id="selftest-details">
+      <summary>
+        <span>Conformance self-tests</span>
+        <span id="selftest-status" class="summary-pill">4 checks</span>
+      </summary>
+      <div class="collapsible-body">
+        <button id="selftest-btn" type="button">Run self-tests</button>
+        <ul id="selftest-results" class="selftest"></ul>
+      </div>
+    </details>
   </section>
 
   <section class="panel" id="stage-panel">
-    <h2>Agent network</h2>
+    <div class="section-head">
+      <h2>Agent network</h2>
+      <span class="section-hint">Click any node to inspect</span>
+    </div>
     <div id="graph"></div>
-    <h2>Report</h2>
-    <div class="row report-actions" id="report-actions" hidden>
-      <button id="copy-report-btn" class="ghost">Copy markdown</button>
-      <button id="download-report-btn" class="ghost">Download .md</button>
+    <aside id="agent-inspector" class="inspector" hidden></aside>
+
+    <div class="section-head report-head">
+      <h2>Report</h2>
+      <div class="row report-actions" id="report-actions" hidden>
+        <button id="copy-report-btn" class="ghost" type="button">Copy markdown</button>
+        <button id="download-report-btn" class="ghost" type="button">Download .md</button>
+      </div>
     </div>
     <article id="report" class="report">
-      <p class="hint">Run a triage to see the report here. Watch the graph and timeline:
-        every delegation, consent decision, and boundary crossing is observable.</p>
+      <div class="empty-state">
+        <p class="empty-title">Ready to triage open issues</p>
+        <ol class="empty-steps">
+          <li><strong>Ground:</strong> fetches real issues via registered site action <code>fetch_issues</code>.</li>
+          <li><strong>Delegate:</strong> runs <code>issue_classifier</code>, <code>priority_scorer</code>, and <code>reply_drafter</code> in your browser.</li>
+          <li><strong>Escalate safely:</strong> if security issues appear, asks your consent before loading the peer <code>security_review</code> network from <code>cdn.jsdelivr.net</code>.</li>
+        </ol>
+      </div>
     </article>
   </section>
 
   <section class="panel" id="observe-panel">
-    <h2>Timeline</h2>
-    <ol id="timeline" class="timeline"></ol>
-    <h2>Private context boundary</h2>
-    <div id="sly-panel" class="sly">
-      <p class="hint">When a peer network runs, this panel proves exactly which
-        private-context fields crossed the site boundary (deny-by-default).</p>
+    <div class="section-head">
+      <h2>Private context boundary</h2>
+      <span class="summary-pill accent-green">deny-by-default</span>
     </div>
+    <div id="sly-panel" class="sly">
+      <p class="hint">When a peer network runs, this panel proves exactly which private-context fields crossed the site boundary and which were withheld.</p>
+    </div>
+
+    <div class="section-head timeline-head">
+      <h2>Timeline</h2>
+      <div class="seg" role="group" aria-label="Filter timeline events">
+        <button type="button" class="seg-btn active" data-filter="all">All</button>
+        <button type="button" class="seg-btn" data-filter="boundary">Boundary</button>
+      </div>
+    </div>
+    <ol id="timeline" class="timeline"></ol>
   </section>
 </main>
 
@@ -97,11 +140,12 @@
 <dialog id="consent-dialog">
   <h3>Contact another site?</h3>
   <p id="consent-purpose"></p>
-  <p class="hint" id="consent-details"></p>
   <p>Destination origin: <code id="consent-origin"></code></p>
+  <p class="hint" id="consent-details"></p>
+  <div id="consent-preview" class="consent-preview" hidden></div>
   <div class="row end">
-    <button id="consent-deny" class="ghost">Deny</button>
-    <button id="consent-allow" class="primary">Allow for this session</button>
+    <button id="consent-deny" class="ghost" type="button">Deny</button>
+    <button id="consent-allow" class="primary" type="button">Allow for this session</button>
   </div>
 </dialog>
 

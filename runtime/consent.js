@@ -15,7 +15,7 @@ export class ConsentManager {
   #queue = Promise.resolve();
 
   /**
-   * @param {(req: {origin: string, purpose: string, details?: string}) => Promise<boolean>} askFn
+   * @param {(req: {origin: string, purpose: string, details?: string, preview?: {destination?: string, sent: string[], withheld: string[]}}) => Promise<boolean>} askFn
    * @param {import('./events.js').EventBus} [events]
    */
   constructor(askFn, events) {
@@ -24,7 +24,7 @@ export class ConsentManager {
     this.sessionApprovals = new Set();
   }
 
-  async request(origin, purpose, details) {
+  async request(origin, purpose, details, preview = null) {
     if (this.sessionApprovals.has(origin)) {
       this.events?.emit('consent.remembered', { origin, purpose });
       return true;
@@ -40,7 +40,7 @@ export class ConsentManager {
 
     // Serialize prompts across distinct origins so only one modal dialog is
     // open at a time.
-    const pending = this.#queue.then(() => this.#promptOnce(origin, purpose, details));
+    const pending = this.#queue.then(() => this.#promptOnce(origin, purpose, details, preview));
     this.#queue = pending.catch(() => {});
     this.#inFlight.set(origin, pending);
     try {
@@ -50,13 +50,13 @@ export class ConsentManager {
     }
   }
 
-  async #promptOnce(origin, purpose, details) {
+  async #promptOnce(origin, purpose, details, preview) {
     if (this.sessionApprovals.has(origin)) {
       this.events?.emit('consent.remembered', { origin, purpose });
       return true;
     }
-    this.events?.emit('consent.requested', { origin, purpose, details });
-    const granted = await this.askFn({ origin, purpose, details });
+    this.events?.emit('consent.requested', { origin, purpose, details, ...(preview ? { preview } : {}) });
+    const granted = await this.askFn({ origin, purpose, details, preview });
     if (!granted) {
       this.events?.emit('consent.denied', { origin, purpose });
       throw new ConsentDeniedError(origin);

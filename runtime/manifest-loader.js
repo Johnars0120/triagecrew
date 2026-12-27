@@ -42,11 +42,15 @@ export function selectNetwork(manifest, name) {
   return entry;
 }
 
-async function fetchJson(url, fetchFn, what) {
+async function fetchJson(url, fetchFn, what, signal) {
   let res;
   try {
-    res = await fetchFn(url, { headers: { accept: 'application/json' } });
+    res = await fetchFn(url, {
+      headers: { accept: 'application/json' },
+      ...(signal ? { signal } : {}),
+    });
   } catch (err) {
+    if (err?.name === 'AbortError') throw err;
     throw new PeerLoadError(`Could not fetch ${what} from ${url}: ${err.message}`);
   }
   if (!res.ok) {
@@ -63,12 +67,12 @@ async function fetchJson(url, fetchFn, what) {
  * Load and validate a network from a site base + network name.
  * Used for both the local site and peer sites (same code path).
  */
-export async function loadNetworkFromSite({ base, name, fetchFn = (...args) => fetch(...args), knownPeers = [], knownActions = [] }) {
+export async function loadNetworkFromSite({ base, name, fetchFn = (...args) => fetch(...args), knownPeers = [], knownActions = [], signal }) {
   const manifestUrl = `${base.replace(/\/$/, '')}/agent-manifest.json`;
-  const manifest = await fetchJson(manifestUrl, fetchFn, 'agent manifest');
+  const manifest = await fetchJson(manifestUrl, fetchFn, 'agent manifest', signal);
   const entry = selectNetwork(manifest, name);
   const definitionUrl = new URL(entry.hocon, `${base.replace(/\/$/, '')}/`).href;
-  const definition = await fetchJson(definitionUrl, fetchFn, 'network definition');
+  const definition = await fetchJson(definitionUrl, fetchFn, 'network definition', signal);
   const { agents, frontAgent } = validateNetwork(definition, {
     frontMan: entry.front_man,
     knownPeers,

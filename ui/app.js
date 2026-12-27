@@ -1,13 +1,15 @@
 // TriageCrew app wiring: load local network, run triage, peer loading,
-// consent dialog, self-tests, observability renders.
+// cancellation, consent dialog with sly_data preview, agent inspector,
+// budget meters, self-tests, and observability renders.
 
 import { EventBus } from '../runtime/events.js';
 import { Budget, BudgetExceededError } from '../runtime/budget.js';
 import { ConsentManager, ConsentDeniedError } from '../runtime/consent.js';
+import { filterSlyData } from '../runtime/sly-data.js';
 import { SiteActionRegistry, registerGitHubActions } from '../runtime/site-actions.js';
 import { loadNetworkFromSite, loadPeerNetwork, derivePeerBase } from '../runtime/manifest-loader.js';
 import { validateNetwork, ValidationError } from '../runtime/validator.js';
-import { runNetwork } from '../runtime/agent-loop.js';
+import { runNetwork, RunCancelledError } from '../runtime/agent-loop.js';
 import { FakeLLM } from '../runtime/fake-llm.js';
 import { OpenAICompatibleLLM } from '../runtime/llm-client.js';
 import { Graph } from './graph.js';
@@ -19,8 +21,10 @@ const $ = (sel) => document.querySelector(sel);
 
 const events = new EventBus();
 const actions = registerGitHubActions(new SiteActionRegistry());
-const graph = new Graph($('#graph'));
+const graph = new Graph($('#graph'), { onSelectAgent: renderInspector });
 let activeBudget = null;
+let runAbort = null;
+let isRunning = false;
 const timeline = new Timeline($('#timeline'), $('#sly-panel'), {
   onTick: () => {
     if (activeBudget) renderBudget(activeBudget.snapshot());
@@ -32,10 +36,110 @@ let localNetwork = null;
 let links = null;
 let lastReportMarkdown = '';
 
+const DEFAULT_SLY_ALLOW_RULES = { security_review: ['preferred_language'] };
+
+function makeSlyData() {
+  return {
+    preferred_language: 'en',
+    user_note: 'Maintainer prefers concise replies.',
+    session_id: Math.random().toString(36).slice(2),
+  };
+}
+
 function showReport(markdown) {
   lastReportMarkdown = markdown;
-  $('#report').innerHTML = renderMarkdown(markdown);
+  const reportEl = $('#report');
+  reportEl.innerHTML = renderMarkdown(markdown);
+  enhanceReport(reportEl);
   $('#report-actions').hidden = false;
+}
+
+/**
+ * Post-process rendered report DOM with colored pills for priorities,
+ * categories, and severities, plus per-draft Copy buttons (text-node safe).
+ */
+function enhanceReport(root) {
+  const priorityRe = /^(P[0-3])$/;
+  const categoryRe = /^(security|bug|feature|docs|question)$/i;
+  const severityRe = /^(critical|high|medium|info)$/i;
+
+  for (const td of root.querySelectorAll('td')) {
+    const t = td.textContent.trim();
+    if (priorityRe.test(t)) {
+      td.innerHTML = `<span class="pill prio-${t.toLowerCase()}">${escapeHtml(t)}</span>`;
+    } else if (categoryRe.test(t)) {
+      const lower = t.toLowerCase();
+      td.innerHTML = `<span class="pill cat-${lower}">${escapeHtml(lower)}</span>`;
+    }
+  }
+
+  for (const li of root.querySelectorAll('li')) {
+    const first = li.firstElementChild;
+    if (first && first.tagName === 'STRONG') {
+      const t = first.textContent.trim();
+      if (severityRe.test(t)) {
+        first.className = `pill sev-${t.toLowerCase()}`;
+      }
+    }
+  }
+
+  for (const p of root.querySelectorAll('p')) {
+    const match = /^#\d+\s+—\s+([\s\S]+)$/.exec(p.textContent.trim());
+    if (!match || !p.firstElementChild || p.firstElementChild.tagName !== 'STRONG') continue;
+    const replyText = match[1].trim();
+    p.classList.add('draft-reply');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy-inline';
+    btn.textContent = 'Copy';
+    btn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(replyText);
+        btn.textContent = 'Copied ✓';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+      } catch {
+        btn.textContent = 'Failed';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+      }
+    });
+    p.appendChild(btn);
+  }
+}
+
+function renderInspector(meta) {
+  const el = $('#agent-inspector');
+  if (!meta) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  const toolChips = meta.tools?.length
+    ? meta.tools.map((t) => {
+        const cls = t.startsWith('action:') ? 'tool-action' : 'tool-ref';
+        return `<code class="${cls}">${escapeHtml(t)}</code>`;
+      }).join(' ')
+    : '<span class="hint">none (leaf agent)</span>';
+  const instructionsHtml = meta.instructions
+    ? `<pre class="inspector-inst">${escapeHtml(meta.instructions)}</pre>`
+    : '<p class="hint">Instructions loaded dynamically when peer network definition is fetched.</p>';
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="inspector-head">
+      <div>
+        <strong>${escapeHtml(meta.name)}</strong>
+        <span class="summary-pill">${escapeHtml(meta.role)}</span>
+        <span class="inspector-origin">${escapeHtml(meta.origin)}</span>
+      </div>
+      <button type="button" class="ghost inspector-close" aria-label="Close inspector">×</button>
+    </div>
+    ${meta.description ? `<p class="inspector-desc">${escapeHtml(meta.description)}</p>` : ''}
+    <div class="inspector-row"><span class="sly-k">Tools</span><div>${toolChips}</div></div>
+    <div class="inspector-row"><span class="sly-k">Instructions</span></div>
+    ${instructionsHtml}`;
+  el.querySelector('.inspector-close').addEventListener('click', () => {
+    graph.setSelected(null);
+    renderInspector(null);
+  });
 }
 
 events.on('*', (event) => {
@@ -46,26 +150,49 @@ events.on('*', (event) => {
   }
   if (event.type === 'budget.updated') renderBudget(event.budget);
   if (event.type === 'peer.loaded') {
-    graph.setPeerAgents(event.agents, event.origin, event.peer);
+    graph.setPeerAgents(event.agents, event.origin, event.peer, event.agentMeta);
   }
 });
 
 // --- Consent dialog ---------------------------------------------------------
 
-function askConsent({ origin, purpose, details }) {
+function askConsent({ origin, purpose, details, preview }) {
   return new Promise((resolve) => {
     const dialog = $('#consent-dialog');
     $('#consent-origin').textContent = origin;
     $('#consent-purpose').textContent = purpose;
     $('#consent-details').textContent = details ?? '';
+
+    const previewEl = $('#consent-preview');
+    if (preview) {
+      previewEl.hidden = false;
+      previewEl.innerHTML = `
+        <div class="sly-row"><span class="sly-k">Share</span><span>${preview.sent.length
+          ? preview.sent.map((k) => `<code class="pill-sent">${escapeHtml(k)}</code>`).join(' ')
+          : '<span class="hint">nothing</span>'}</span></div>
+        <div class="sly-row"><span class="sly-k">Withhold</span><span>${preview.withheld.length
+          ? preview.withheld.map((k) => `<code class="pill-withheld">${escapeHtml(k)}</code>`).join(' ')
+          : '<span class="hint">nothing held</span>'}</span></div>
+        <p class="hint sly-note">BYOK API key is never included in private context.</p>`;
+    } else {
+      previewEl.hidden = true;
+      previewEl.innerHTML = '';
+    }
+
     const cleanup = (value) => {
       $('#consent-allow').onclick = null;
       $('#consent-deny').onclick = null;
+      dialog.oncancel = null;
       dialog.close();
       resolve(value);
     };
     $('#consent-allow').onclick = () => cleanup(true);
     $('#consent-deny').onclick = () => cleanup(false);
+    // Pressing Escape counts as Deny (fail closed).
+    dialog.oncancel = (ev) => {
+      ev.preventDefault();
+      cleanup(false);
+    };
     dialog.showModal();
   });
 }
@@ -74,14 +201,39 @@ const consent = new ConsentManager(askConsent, events);
 // --- Settings / mode --------------------------------------------------------
 
 function renderMode() {
-  $('#mode-indicator').textContent =
-    settings.mode === 'byok' ? `BYOK · ${settings.model || 'no model set'}` : 'Demo mode';
+  const el = $('#mode-indicator');
+  if (isRunning) {
+    el.className = `badge running`;
+    el.textContent = settings.mode === 'byok'
+      ? `Running · ${settings.model || 'BYOK'}`
+      : 'Running · Demo';
+    return;
+  }
+  if (settings.mode === 'byok') {
+    el.className = 'badge byok';
+    el.textContent = `BYOK · ${settings.model || 'no model set'}`;
+  } else {
+    el.className = 'badge demo';
+    el.textContent = 'Demo mode';
+  }
 }
 renderSettings($('#settings'), (updated) => {
   settings = updated;
   renderMode();
 });
 renderMode();
+
+function setRunningState(running) {
+  isRunning = running;
+  const runBtn = $('#run-btn');
+  const peerBtn = $('#peer-btn');
+  const stopBtn = $('#stop-btn');
+  runBtn.disabled = running;
+  peerBtn.disabled = running;
+  runBtn.textContent = running ? 'Running…' : 'Run triage';
+  stopBtn.hidden = !running;
+  renderMode();
+}
 
 function buildLLM() {
   if (settings.mode === 'byok') {
@@ -94,7 +246,7 @@ function buildLLM() {
   return new FakeLLM();
 }
 
-function buildContext() {
+function buildContext(signal) {
   return {
     llm: buildLLM(),
     actions,
@@ -102,15 +254,12 @@ function buildContext() {
     budget: new Budget(),
     consent,
     links,
+    signal,
     fetchFn: (...args) => fetch(...args),
-    slyData: {
-      preferred_language: 'en',
-      user_note: 'Maintainer prefers concise replies.',
-      session_id: Math.random().toString(36).slice(2),
-    },
+    slyData: makeSlyData(),
     // Only preferred_language may cross to the security peer; everything
     // else is withheld by default and shown in the boundary panel.
-    allowRules: { security_review: ['preferred_language'] },
+    allowRules: DEFAULT_SLY_ALLOW_RULES,
   };
 }
 
@@ -130,21 +279,27 @@ async function boot() {
     graph.setNetwork(localNetwork);
     events.emit('run.started', { mode: settings.mode, input: 'local network loaded and validated' });
   } catch (err) {
-    showError(`Failed to load local agent network: ${err.message}`);
+    showErrorCard(err);
   }
 }
 
 // --- Run triage -------------------------------------------------------------
 
-async function runTriage() {
+async function runTriage(overrideRepo) {
+  if (isRunning) return;
+  if (!localNetwork) {
+    showErrorCard(new Error('Local agent network is not loaded yet. Reload the page or check agent-manifest.json.'));
+    return;
+  }
+  if (typeof overrideRepo === 'string') $('#repo-input').value = overrideRepo;
   const repo = $('#repo-input').value.trim() || 'demo/sample';
-  const btn = $('#run-btn');
-  btn.disabled = true;
-  btn.textContent = 'Running…';
+  runAbort = new AbortController();
+  setRunningState(true);
   timeline.clear();
   graph.resetPeers();
+  $('#report-actions').hidden = true;
   try {
-    const ctx = buildContext();
+    const ctx = buildContext(runAbort.signal);
     activeBudget = ctx.budget;
     renderBudget(ctx.budget.snapshot());
     events.emit('run.started', { mode: settings.mode, input: `triage ${repo}` });
@@ -157,14 +312,19 @@ async function runTriage() {
     renderBudget(ctx.budget.snapshot());
     events.emit('run.finished', {});
   } catch (err) {
-    events.emit('run.failed', { message: err.message });
-    showError(err.message);
+    if (err instanceof RunCancelledError || err?.name === 'AbortError') {
+      events.emit('run.cancelled', {});
+      showNoticeCard('Run stopped', 'You cancelled this run before completion. No further model or peer calls were made.');
+    } else {
+      events.emit('run.failed', { message: err.message });
+      showErrorCard(err, { repo });
+    }
   } finally {
     if (activeBudget) renderBudget(activeBudget.snapshot());
     activeBudget = null;
+    runAbort = null;
     timeline.stopLive();
-    btn.disabled = false;
-    btn.textContent = 'Run triage';
+    setRunningState(false);
     graph.clearActive();
   }
 }
@@ -172,43 +332,80 @@ async function runTriage() {
 // --- Load arbitrary peer ----------------------------------------------------
 
 async function runPeerFromUrl() {
+  if (isRunning) return;
   const url = $('#peer-input').value.trim();
   if (!url) return;
   const repo = $('#repo-input').value.trim() || 'demo/sample';
-  const btn = $('#peer-btn');
-  btn.disabled = true;
+  runAbort = new AbortController();
+  setRunningState(true);
+  timeline.clear();
+  $('#report-actions').hidden = true;
   try {
     const { origin, name } = derivePeerBase(url);
+    const ctx = buildContext(runAbort.signal);
+    activeBudget = ctx.budget;
+    renderBudget(ctx.budget.snapshot());
+
+    const { sent, withheld } = filterSlyData(ctx.slyData, name, ctx.allowRules);
+    const preview = { destination: name, sent: Object.keys(sent), withheld };
     await consent.request(
       origin,
       `Load and run the "${name}" agent network published by ${origin}, locally in your browser`,
-      'Your API key and private context stay in this browser.',
+      'No issue text, API key, or private context leaves this browser when fetching the peer network. ' +
+        'Only public GET requests retrieve its manifest and definition JSON, which then run locally under your router and limits.',
+      preview,
     );
-    const ctx = buildContext();
-    activeBudget = ctx.budget;
-    renderBudget(ctx.budget.snapshot());
+    if (runAbort.signal.aborted) throw new RunCancelledError();
+
     ctx.budget.chargeRemoteCall();
-    const peer = await loadPeerNetwork(url, { knownActions: actions.names() });
-    events.emit('peer.loaded', {
-      peer: name, origin, definitionUrl: peer.definitionUrl, agents: [...peer.agents.keys()],
+    const peer = await loadPeerNetwork(url, {
+      knownActions: actions.names(),
+      signal: runAbort.signal,
     });
-    const result = await runNetwork(
-      ctx,
-      { ...peer, name },
-      JSON.stringify({ repository: repo, input: `Triage repository ${repo}` }),
-    );
-    showReport(`# Peer network result — ${name}\n\n\`\`\`\n${result}\n\`\`\``);
+    const agentMeta = [...peer.agents.values()].map((a) => ({
+      name: a.name,
+      description: a.function?.description ?? '',
+      instructions: a.instructions ?? '',
+      tools: [...(a.tools ?? [])],
+      role: a.name === peer.frontAgent.name ? 'front' : 'peer',
+    }));
+    events.emit('peer.loaded', {
+      peer: name, origin, definitionUrl: peer.definitionUrl, agents: [...peer.agents.keys()], agentMeta,
+    });
+    events.emit('slydata.filtered', preview);
+    renderBudget(ctx.budget.snapshot());
+
+    const payload = { repository: repo, input: `Triage repository ${repo}` };
+    if (Object.keys(sent).length > 0) payload._private_context = sent;
+    const result = await runNetwork(ctx, { ...peer, name }, JSON.stringify(payload));
+    showReport(formatPeerResult(name, origin, result));
     renderBudget(ctx.budget.snapshot());
     events.emit('run.finished', {});
   } catch (err) {
-    events.emit('run.failed', { message: err.message });
-    showError(err.message);
+    if (err instanceof RunCancelledError || err?.name === 'AbortError') {
+      events.emit('run.cancelled', {});
+      showNoticeCard('Run stopped', 'Peer network execution was cancelled.');
+    } else {
+      events.emit('run.failed', { message: err.message });
+      showErrorCard(err, { repo });
+    }
   } finally {
     if (activeBudget) renderBudget(activeBudget.snapshot());
     activeBudget = null;
+    runAbort = null;
     timeline.stopLive();
-    btn.disabled = false;
+    setRunningState(false);
     graph.clearActive();
+  }
+}
+
+function formatPeerResult(name, origin, result) {
+  const header = `# Peer network result — ${name}\n\nOrigin: \`${origin}\` (executed locally)\n\n`;
+  try {
+    const parsed = JSON.parse(result);
+    return `${header}\`\`\`json\n${JSON.stringify(parsed, null, 2)}\n\`\`\``;
+  } catch {
+    return `${header}${result}`;
   }
 }
 
@@ -277,6 +474,11 @@ async function runSelfTests() {
   }
   results.push({ name: 'Denied origin blocked', pass: denied });
 
+  const passed = results.filter((r) => r.pass).length;
+  const pill = $('#selftest-status');
+  pill.textContent = `${passed}/${results.length} passed`;
+  pill.className = `summary-pill ${passed === results.length ? 'accent-green' : 'accent-red'}`;
+
   $('#selftest-results').innerHTML = results
     .map(
       (r) =>
@@ -288,22 +490,67 @@ async function runSelfTests() {
 
 // --- Helpers ----------------------------------------------------------------
 
-function renderBudget(budget) {
-  const { counts, limits, elapsedMs } = budget;
-  $('#budget-meter').textContent =
-    `invocations ${counts.invocations}/${limits.maxInvocations} · ` +
-    `remote calls ${counts.remoteCalls}/${limits.maxRemoteCalls} · ` +
-    `depth ≤ ${counts.maxDepthSeen}/${limits.maxDepth} · ` +
-    `${(elapsedMs / 1000).toFixed(1)}s/${limits.maxElapsedMs / 1000}s`;
+function budgetBar(label, value, max, display) {
+  const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
+  const level = pct >= 95 ? 'crit' : pct >= 75 ? 'warn' : '';
+  return `
+    <div class="meter">
+      <div class="meter-row"><span>${escapeHtml(label)}</span><span class="meter-val">${escapeHtml(display)}</span></div>
+      <div class="meter-track"><div class="meter-fill ${level}" style="width:${pct}%"></div></div>
+    </div>`;
 }
 
-function showError(message) {
-  $('#report').innerHTML = `<p class="error">${escapeHtml(message)}</p>`;
+function renderBudget(budget) {
+  const { counts, limits, elapsedMs } = budget;
+  const elapsedS = elapsedMs / 1000;
+  const limitS = limits.maxElapsedMs / 1000;
+  $('#budget-meter').innerHTML = [
+    budgetBar('Invocations', counts.invocations, limits.maxInvocations, `${counts.invocations}/${limits.maxInvocations}`),
+    budgetBar('Remote calls', counts.remoteCalls, limits.maxRemoteCalls, `${counts.remoteCalls}/${limits.maxRemoteCalls}`),
+    budgetBar('Depth', counts.maxDepthSeen, limits.maxDepth, `${counts.maxDepthSeen}/${limits.maxDepth}`),
+    budgetBar('Elapsed', elapsedS, limitS, `${elapsedS.toFixed(1)}s/${limitS}s`),
+  ].join('');
+}
+
+function showNoticeCard(title, detail) {
+  $('#report').innerHTML = `
+    <div class="notice-card">
+      <strong>${escapeHtml(title)}</strong>
+      <p>${escapeHtml(detail)}</p>
+    </div>`;
+}
+
+function showErrorCard(err, { repo = '' } = {}) {
+  const message = err?.message ?? String(err);
+  const isConsent = err instanceof ConsentDeniedError;
+  const isRateLimit = /rate limit/i.test(message);
+
+  if (isConsent) {
+    $('#report').innerHTML = `
+      <div class="notice-card warn">
+        <strong>Contact blocked: ${escapeHtml(err.origin)}</strong>
+        <p>${escapeHtml(message)}. No requests were sent to that origin.</p>
+        <button type="button" class="ghost" id="retry-btn">Run triage again</button>
+      </div>`;
+    $('#retry-btn').addEventListener('click', () => runTriage(repo || undefined));
+    return;
+  }
+
+  $('#report').innerHTML = `
+    <div class="notice-card danger">
+      <strong>Run could not complete</strong>
+      <p class="error">${escapeHtml(message)}</p>
+      ${isRateLimit ? '<button type="button" class="primary" id="fallback-sample-btn">Run with demo/sample instead</button>' : ''}
+    </div>`;
+  if (isRateLimit) {
+    $('#fallback-sample-btn').addEventListener('click', () => runTriage('demo/sample'));
+  }
 }
 
 // --- Wire up ----------------------------------------------------------------
 
-$('#run-btn').addEventListener('click', runTriage);
+$('#run-btn').addEventListener('click', () => runTriage());
+$('#stop-btn').addEventListener('click', () => runAbort?.abort());
 $('#peer-btn').addEventListener('click', runPeerFromUrl);
 $('#repo-input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') runTriage();
@@ -326,16 +573,36 @@ $('#download-report-btn').addEventListener('click', () => {
 });
 $('#selftest-btn').addEventListener('click', runSelfTests);
 $('#export-btn').addEventListener('click', () => {
-  const blob = new Blob([JSON.stringify(events.log, null, 2)], { type: 'application/json' });
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    mode: settings.mode,
+    model: settings.mode === 'byok' ? (settings.model || '') : 'demo-simulated',
+    repository: $('#repo-input').value.trim() || 'demo/sample',
+    network: localNetwork?.name ?? 'maintainer_triage',
+    events: events.log,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'triagecrew-event-log.json';
   a.click();
   URL.revokeObjectURL(a.href);
 });
-for (const chip of document.querySelectorAll('.chip')) {
+for (const chip of document.querySelectorAll('.chip[data-repo]')) {
   chip.addEventListener('click', () => {
     $('#repo-input').value = chip.dataset.repo;
+  });
+}
+for (const chip of document.querySelectorAll('.chip[data-peer-url]')) {
+  chip.addEventListener('click', () => {
+    $('#peer-input').value = chip.dataset.peerUrl;
+  });
+}
+for (const segBtn of document.querySelectorAll('.seg-btn')) {
+  segBtn.addEventListener('click', () => {
+    for (const b of document.querySelectorAll('.seg-btn')) b.classList.remove('active');
+    segBtn.classList.add('active');
+    timeline.setFilter(segBtn.dataset.filter);
   });
 }
 

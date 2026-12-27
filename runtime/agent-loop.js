@@ -8,10 +8,38 @@ import { BudgetExceededError } from './budget.js';
 import { ConsentDeniedError } from './consent.js';
 
 const MAX_STEPS_PER_AGENT = 10;
+export const DEFAULT_MAX_TOOL_RESULT_CHARS = 12_000;
+
+export class RunCancelledError extends Error {
+  constructor(message = 'Run cancelled by user') {
+    super(message);
+    this.name = 'RunCancelledError';
+  }
+}
+
+export function truncateToolContent(text, maxChars = DEFAULT_MAX_TOOL_RESULT_CHARS) {
+  const str = typeof text === 'string' ? text : JSON.stringify(text);
+  if (!Number.isFinite(maxChars) || maxChars <= 0 || str.length <= maxChars) return str;
+  const omitted = str.length - maxChars;
+  return `${str.slice(0, maxChars)}\n… [truncated ${omitted} chars to stay within context budget]`;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw new RunCancelledError();
+}
+
+function isFatalError(err) {
+  return (
+    err instanceof BudgetExceededError ||
+    err instanceof ConsentDeniedError ||
+    err instanceof RunCancelledError ||
+    err?.name === 'AbortError'
+  );
+}
 
 /**
  * @param {object} ctx  { llm, actions, events, budget, consent, links,
- *                        slyData, allowRules, fetchFn }
+ *                        slyData, allowRules, fetchFn, signal, maxToolResultChars }
  * @param {object} network  loaded network { agents, frontAgent, name?, origin? }
  * @param {string} input  user request text for the front agent
  */
@@ -20,6 +48,7 @@ export async function runNetwork(ctx, network, input, depth = 0) {
 }
 
 async function runAgent(ctx, network, agent, input, depth) {
+  throwIfAborted(ctx.signal);
   const startedAt = Date.now();
   const networkName = network.name ?? 'local';
   const origin = network.origin ?? 'local';
@@ -38,9 +67,11 @@ async function runAgent(ctx, network, agent, input, depth) {
     { role: 'user', content: input },
   ];
   const tools = buildFunctionSchemas(ctx, network, agent);
+  const maxToolResultChars = ctx.maxToolResultChars ?? DEFAULT_MAX_TOOL_RESULT_CHARS;
 
   try {
     for (let step = 0; step < MAX_STEPS_PER_AGENT; step++) {
+      throwIfAborted(ctx.signal);
       ctx.budget.checkElapsed?.();
       ctx.events.emit('agent.thinking', {
         agent: agent.name,
@@ -49,7 +80,13 @@ async function runAgent(ctx, network, agent, input, depth) {
         depth,
         step: step + 1,
       });
-      const reply = await ctx.llm.chat({ messages, tools, agentName: agent.name });
+      const reply = await ctx.llm.chat({
+        messages,
+        tools,
+        agentName: agent.name,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+      });
+      throwIfAborted(ctx.signal);
       if (!reply.toolCalls?.length) {
         const durationMs = Date.now() - startedAt;
         ctx.events.emit('agent.responded', {
@@ -81,25 +118,27 @@ async function runAgent(ctx, network, agent, input, depth) {
         ),
       );
       reply.toolCalls.forEach((toolCall, idx) => {
-        const result = results[idx];
+        const content = truncateToolContent(results[idx], maxToolResultChars);
         messages.push({
           role: 'tool',
           tool_call_id: toolCall.id,
           name: toolCall.name,
-          content: typeof result === 'string' ? result : JSON.stringify(result),
+          content,
         });
       });
     }
     throw new Error(`Agent ${agent.name} exceeded ${MAX_STEPS_PER_AGENT} steps without finishing`);
   } catch (err) {
+    const normalized = err?.name === 'AbortError' ? new RunCancelledError() : err;
     ctx.events.emit('agent.failed', {
       agent: agent.name,
       network: networkName,
       depth,
       durationMs: Date.now() - startedAt,
-      message: err.message,
+      message: normalized.message,
+      ...(normalized instanceof RunCancelledError ? { cancelled: true } : {}),
     });
-    throw err;
+    throw normalized;
   }
 }
 
@@ -153,6 +192,7 @@ async function dispatchToolCall(ctx, network, agent, toolCall, depth, { batchInd
   const { name, arguments: args } = toolCall;
   const parallelMeta = batchSize > 1 ? { parallel: { index: batchIndex, total: batchSize } } : {};
   try {
+    throwIfAborted(ctx.signal);
     // Internal agent delegation.
     if (network.agents.has(name)) {
       ctx.events.emit('agent.delegated', { from: agent.name, to: name, depth, ...parallelMeta });
@@ -162,7 +202,7 @@ async function dispatchToolCall(ctx, network, agent, toolCall, depth, { batchInd
     if (ctx.actions.names().includes(name)) {
       const startedAt = Date.now();
       ctx.events.emit('action.called', { action: name, args, by: agent.name, ...parallelMeta });
-      const result = await ctx.actions.dispatch(name, args ?? {});
+      const result = await ctx.actions.dispatch(name, args ?? {}, { signal: ctx.signal });
       ctx.events.emit('action.completed', {
         action: name,
         by: agent.name,
@@ -178,9 +218,11 @@ async function dispatchToolCall(ctx, network, agent, toolCall, depth, { batchInd
     }
     return { error: `Unknown tool: ${name}` };
   } catch (err) {
-    // Budget and consent failures stop the run visibly (fail closed);
+    // Budget, consent, and cancellation failures stop the run visibly (fail closed);
     // other errors propagate to the calling agent as tool results.
-    if (err instanceof BudgetExceededError || err instanceof ConsentDeniedError) throw err;
+    if (isFatalError(err)) {
+      throw err?.name === 'AbortError' ? new RunCancelledError() : err;
+    }
     ctx.events.emit('error', { message: err.message, tool: name, by: agent.name });
     return { error: err.message };
   }
@@ -200,29 +242,43 @@ function resolvePeerUrl(ctx, network, agent, name) {
 }
 
 async function runPeerNetwork(ctx, peerUrl, peerName, args, depth) {
+  throwIfAborted(ctx.signal);
   const { origin } = derivePeerBase(peerUrl);
+  const { sent, withheld } = filterSlyData(ctx.slyData ?? {}, peerName, ctx.allowRules ?? {});
+  const preview = { destination: peerName, sent: Object.keys(sent), withheld };
+
   await ctx.consent.request(
     origin,
     `Load and run the "${peerName}" agent network published by ${origin}, locally in your browser`,
-    'Only the delegated request text is sent to the peer network definition fetch; ' +
-      'your API key and private context stay in this browser.',
+    'No issue text, API key, or private context leaves this browser when fetching the peer network. ' +
+      'Only public GET requests retrieve its manifest and definition JSON, which then run locally under your router and limits.',
+    preview,
   );
+  throwIfAborted(ctx.signal);
   ctx.budget.chargeRemoteCall();
   const peer = await loadPeerNetwork(peerUrl, {
     fetchFn: ctx.fetchFn,
     knownPeers: [],
     knownActions: ctx.actions.names(),
+    signal: ctx.signal,
   });
+  const agentMeta = [...peer.agents.values()].map((a) => ({
+    name: a.name,
+    description: a.function?.description ?? '',
+    instructions: a.instructions ?? '',
+    tools: [...(a.tools ?? [])],
+    role: a.name === peer.frontAgent.name ? 'front' : 'peer',
+  }));
   ctx.events.emit('peer.loaded', {
     peer: peerName,
     origin,
     definitionUrl: peer.definitionUrl,
     agents: [...peer.agents.keys()],
+    agentMeta,
   });
   ctx.events.emit('budget.updated', { budget: ctx.budget.snapshot() });
 
-  const { sent, withheld } = filterSlyData(ctx.slyData ?? {}, peerName, ctx.allowRules ?? {});
-  ctx.events.emit('slydata.filtered', { destination: peerName, sent: Object.keys(sent), withheld });
+  ctx.events.emit('slydata.filtered', preview);
 
   let input = JSON.stringify(args ?? {});
   if (Object.keys(sent).length > 0) {

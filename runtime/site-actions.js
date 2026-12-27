@@ -27,15 +27,39 @@ export class SiteActionRegistry {
     return action;
   }
 
-  async dispatch(name, args = {}) {
+  async dispatch(name, args = {}, opts = {}) {
     const action = this.describe(name);
     for (const required of action.parameters?.required ?? []) {
       if (args[required] === undefined || args[required] === '') {
         throw new ActionError(`Site action ${name} is missing required argument: ${required}`);
       }
     }
-    return action.handler(args);
+    return action.handler(args, opts);
   }
+}
+
+/**
+ * Validate and normalize a relative repository file path before building a
+ * raw.githubusercontent.com URL. Rejects traversal, absolute paths, schemes,
+ * queries, fragments, backslashes, and control characters.
+ */
+export function sanitizeRepoPath(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) {
+    throw new ActionError('Repository file path must be a non-empty string');
+  }
+  if (rawPath.startsWith('/') || rawPath.includes('\\') || rawPath.includes('?') || rawPath.includes('#') || rawPath.includes(':')) {
+    throw new ActionError(`Unsafe repository file path rejected: ${rawPath}`);
+  }
+  if (/[\u0000-\u001f\u007f]/.test(rawPath)) {
+    throw new ActionError('Unsafe control character in repository file path');
+  }
+  const segments = rawPath.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') {
+      throw new ActionError(`Unsafe repository file path rejected: ${rawPath}`);
+    }
+  }
+  return segments;
 }
 
 // --- GitHub grounding -------------------------------------------------------
@@ -49,9 +73,10 @@ const SAMPLE_ISSUES = [
   { number: 423, title: 'Possible XSS in profile bio rendering', body: 'HTML in the bio field seems to render unescaped on the public profile page.', labels: [], comments: 6, created_at: '2026-12-27T07:20:00Z' },
 ];
 
-async function githubJson(path, fetchFn) {
+async function githubJson(path, fetchFn, signal) {
   const res = await fetchFn(`https://api.github.com${path}`, {
     headers: { accept: 'application/vnd.github+json' },
+    ...(signal ? { signal } : {}),
   });
   if (res.status === 404) throw new ActionError(`GitHub resource not found: ${path}`);
   if (res.status === 403) {
@@ -75,13 +100,14 @@ export function registerGitHubActions(registry, fetchFn = (...args) => fetch(...
       },
       required: ['owner', 'repo'],
     },
-    handler: async ({ owner, repo, limit = 12 }) => {
+    handler: async ({ owner, repo, limit = 12 }, { signal } = {}) => {
       if (`${owner}/${repo}` === 'demo/sample') {
         return { source: 'sample-data', repository: 'demo/sample', issues: SAMPLE_ISSUES };
       }
       const raw = await githubJson(
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?state=open&per_page=${Math.min(limit, 30)}&sort=created&direction=desc`,
         fetchFn,
+        signal,
       );
       const issues = raw
         .filter((i) => !i.pull_request)
@@ -110,13 +136,14 @@ export function registerGitHubActions(registry, fetchFn = (...args) => fetch(...
       },
       required: ['owner', 'repo'],
     },
-    handler: async ({ owner, repo }) => {
+    handler: async ({ owner, repo }, { signal } = {}) => {
       if (`${owner}/${repo}` === 'demo/sample') {
         return { source: 'sample-data', labels: ['bug', 'enhancement', 'question', 'documentation', 'security', 'priority: high'] };
       }
       const raw = await githubJson(
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/labels?per_page=50`,
         fetchFn,
+        signal,
       );
       return { source: 'github-api', labels: raw.map((l) => l.name) };
     },
@@ -135,19 +162,23 @@ export function registerGitHubActions(registry, fetchFn = (...args) => fetch(...
       },
       required: ['owner', 'repo', 'path'],
     },
-    handler: async ({ owner, repo, path }) => {
+    handler: async ({ owner, repo, path }, { signal } = {}) => {
+      const segments = sanitizeRepoPath(path);
+      const normalizedPath = segments.join('/');
       if (`${owner}/${repo}` === 'demo/sample') {
         return {
           source: 'sample-data',
-          path,
+          path: normalizedPath,
           content: JSON.stringify({ dependencies: { lodash: '4.17.20', express: '4.18.2' } }, null, 2),
         };
       }
+      const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
       const res = await fetchFn(
-        `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/HEAD/${path}`,
+        `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/HEAD/${encodedPath}`,
+        signal ? { signal } : undefined,
       );
-      if (!res.ok) throw new ActionError(`Could not fetch ${path} from ${owner}/${repo}: HTTP ${res.status}`);
-      return { source: 'github-raw', path, content: (await res.text()).slice(0, 8000) };
+      if (!res.ok) throw new ActionError(`Could not fetch ${normalizedPath} from ${owner}/${repo}: HTTP ${res.status}`);
+      return { source: 'github-raw', path: normalizedPath, content: (await res.text()).slice(0, 8000) };
     },
   });
 

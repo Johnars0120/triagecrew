@@ -120,10 +120,10 @@ export class OpenAICompatibleLLM {
   }
 
   /**
-   * @param {{messages: object[], tools?: object[]}} req
+   * @param {{messages: object[], tools?: object[], signal?: AbortSignal}} req
    * @returns {Promise<{content: string|null, toolCalls: {id: string, name: string, arguments: object}[]}>}
    */
-  async chat({ messages, tools }) {
+  async chat({ messages, tools, signal }) {
     let res;
     try {
       res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
@@ -137,8 +137,10 @@ export class OpenAICompatibleLLM {
           messages,
           ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
         }),
+        ...(signal ? { signal } : {}),
       });
     } catch (err) {
+      if (err?.name === 'AbortError') throw err;
       const safeErr = redactSecret(err.message, this.apiKey);
       throw new LLMError(
         `Could not reach LLM router at ${this.baseUrl}: ${safeErr}\n` +

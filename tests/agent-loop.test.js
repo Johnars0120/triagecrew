@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runNetwork } from '../runtime/agent-loop.js';
+import { runNetwork, RunCancelledError, truncateToolContent } from '../runtime/agent-loop.js';
 import { EventBus } from '../runtime/events.js';
 import { Budget } from '../runtime/budget.js';
 import { ConsentManager, ConsentDeniedError } from '../runtime/consent.js';
@@ -227,4 +227,87 @@ test('agent.failed is emitted when an agent throws', async () => {
     /boom/,
   );
   assert.ok(events.log.some((e) => e.type === 'agent.failed' && e.agent === 'only' && e.message === 'boom'));
+});
+
+test('truncateToolContent leaves short strings intact and caps long tool results', () => {
+  assert.equal(truncateToolContent('hello', 20), 'hello');
+  const long = 'a'.repeat(50);
+  const out = truncateToolContent(long, 20);
+  assert.ok(out.startsWith('a'.repeat(20)));
+  assert.match(out, /truncated 30 chars/);
+});
+
+test('AbortSignal stops runNetwork immediately with RunCancelledError', async () => {
+  const events = new EventBus();
+  const ac = new AbortController();
+  const network = makeLocalNetwork({
+    metadata: { description: 'cancel test' },
+    tools: [{ name: 'only', function: { description: 'only' }, instructions: 'o', tools: [] }],
+  });
+  const llm = {
+    async chat() {
+      ac.abort();
+      return { content: 'should not be returned', toolCalls: [] };
+    },
+  };
+  await assert.rejects(
+    runNetwork(
+      {
+        llm,
+        actions: new SiteActionRegistry(),
+        events,
+        budget: new Budget(),
+        consent: new ConsentManager(async () => false, events),
+        signal: ac.signal,
+      },
+      network,
+      'go',
+    ),
+    RunCancelledError,
+  );
+  assert.ok(events.log.some((e) => e.type === 'agent.failed' && e.cancelled === true));
+});
+
+test('peer consent request includes sly_data preview and accurate fetch wording', async () => {
+  const events = new EventBus();
+  let capturedReq = null;
+  const consent = new ConsentManager(async (req) => {
+    capturedReq = req;
+    return false;
+  }, events);
+  const network = makeLocalNetwork(
+    {
+      metadata: { description: 'preview test' },
+      tools: [{ name: 'coord', function: { description: 'c' }, instructions: 'c', tools: ['security_review'] }],
+    },
+    { knownPeers: ['security_review'] },
+  );
+  const llm = {
+    async chat() {
+      return { content: null, toolCalls: [{ id: '1', name: 'security_review', arguments: {} }] };
+    },
+  };
+  await assert.rejects(
+    runNetwork(
+      {
+        llm,
+        actions: new SiteActionRegistry(),
+        events,
+        budget: new Budget(),
+        consent,
+        links: { networks: { test_net: { security_review: 'https://peer.example/sec/security_review' } } },
+        slyData: { preferred_language: 'en', user_note: 'private' },
+        allowRules: { security_review: ['preferred_language'] },
+      },
+      network,
+      'go',
+    ),
+    ConsentDeniedError,
+  );
+  assert.deepEqual(capturedReq.preview, {
+    destination: 'security_review',
+    sent: ['preferred_language'],
+    withheld: ['user_note'],
+  });
+  assert.match(capturedReq.details, /No issue text, API key, or private context leaves this browser/);
 });

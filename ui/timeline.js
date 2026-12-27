@@ -1,5 +1,6 @@
-// Timeline + private-context panel: renders the event log plus live
-// in-progress status indicators (which agent/action is running + elapsed time).
+// Timeline + private-context panel: renders the event log with category
+// tags, optional filters, sanitized event details, and live in-progress status
+// indicators (which agent/action is running + elapsed time).
 
 import { escapeHtml } from './markdown.js';
 
@@ -14,6 +15,32 @@ function parallelSuffix(event) {
   return '';
 }
 
+function eventCategory(type) {
+  if (type.startsWith('consent.')) return { tag: 'consent', cls: 'consent', boundary: true };
+  if (type === 'peer.loaded') return { tag: 'peer', cls: 'peer', boundary: true };
+  if (type === 'slydata.filtered') return { tag: 'sly', cls: 'sly', boundary: true };
+  if (type === 'error' || type === 'run.failed' || type === 'agent.failed') {
+    return { tag: 'error', cls: 'error', boundary: true };
+  }
+  if (type === 'run.cancelled') return { tag: 'stopped', cls: 'consent', boundary: true };
+  if (type.startsWith('action.')) return { tag: 'action', cls: 'action', boundary: false };
+  if (type.startsWith('agent.')) return { tag: 'agent', cls: 'agent', boundary: false };
+  return { tag: 'run', cls: 'run', boundary: false };
+}
+
+function buildDetailText(event) {
+  if (event.type === 'action.called' && event.args) {
+    return JSON.stringify(event.args);
+  }
+  if (event.type === 'peer.loaded' && event.definitionUrl) {
+    return event.definitionUrl;
+  }
+  if (event.type === 'consent.requested' && event.preview) {
+    return `share: [${event.preview.sent.join(', ') || 'nothing'}] | withhold: [${event.preview.withheld.join(', ') || 'nothing'}]`;
+  }
+  return '';
+}
+
 const LABELS = {
   'run.started': (e) => `Run started (${e.mode} mode) — ${e.input}`,
   'agent.invoked': (e) =>
@@ -22,7 +49,7 @@ const LABELS = {
   'agent.responded': (e) =>
     `${e.agent} responded${typeof e.durationMs === 'number' ? ` (${formatDuration(e.durationMs)})` : ''}`,
   'agent.failed': (e) =>
-    `${e.agent} stopped${typeof e.durationMs === 'number' ? ` (${formatDuration(e.durationMs)})` : ''}: ${e.message}`,
+    `${e.agent} ${e.cancelled ? 'cancelled' : 'stopped'}${typeof e.durationMs === 'number' ? ` (${formatDuration(e.durationMs)})` : ''}: ${e.message}`,
   'action.called': (e) => `Site action ${e.action} called by ${e.by}${parallelSuffix(e)}`,
   'action.completed': (e) =>
     `Site action ${e.action} completed${typeof e.durationMs === 'number' ? ` (${formatDuration(e.durationMs)})` : ''}`,
@@ -36,6 +63,7 @@ const LABELS = {
     `Private context for ${e.destination}: sent [${e.sent.join(', ') || 'nothing'}], withheld [${e.withheld.join(', ') || 'nothing'}]`,
   error: (e) => `Error: ${e.message}`,
   'run.finished': () => 'Run finished',
+  'run.cancelled': () => 'Run stopped by user',
   'run.failed': (e) => `Run stopped: ${e.message}`,
 };
 
@@ -46,36 +74,50 @@ export class Timeline {
     this.onTick = onTick;
     this.pending = new Map(); // key -> { li, startedAt, elapsedEl }
     this.timerId = null;
+    this.filter = 'all'; // 'all' | 'boundary'
+  }
+
+  setFilter(filter) {
+    this.filter = filter === 'boundary' ? 'boundary' : 'all';
+    for (const li of this.listEl.querySelectorAll('li:not(.pending)')) {
+      const isBoundary = li.dataset.boundary === '1';
+      li.hidden = this.filter === 'boundary' && !isBoundary;
+    }
   }
 
   handle(event) {
-    // Update live in-progress rows first so newly appended events appear above
-    // currently running indicators.
     this.#updatePending(event);
 
     const label = LABELS[event.type]?.(event);
     if (label) {
+      const cat = eventCategory(event.type);
       const li = document.createElement('li');
-      if (event.type.startsWith('consent.')) li.className = 'consent';
-      if (event.type === 'peer.loaded') li.className = 'peer';
-      if (
-        event.type === 'error' ||
-        event.type === 'run.failed' ||
-        event.type === 'agent.failed' ||
-        event.type === 'consent.denied'
-      ) {
-        li.className = 'error';
-      }
+      li.className = cat.cls;
+      li.dataset.boundary = cat.boundary ? '1' : '0';
+      if (this.filter === 'boundary' && !cat.boundary) li.hidden = true;
+
       const time = new Date(event.at).toLocaleTimeString([], { hour12: false });
-      li.innerHTML = `<span class="t">${time}</span>${escapeHtml(label)}`;
+      const detail = buildDetailText(event);
+      const detailHtml = detail
+        ? `<details class="ev-detail"><summary>details</summary><code>${escapeHtml(detail)}</code></details>`
+        : '';
+      li.innerHTML =
+        `<div class="ev-head">` +
+        `<span class="t">${time}</span>` +
+        `<span class="ev-tag ${cat.cls}">${cat.tag}</span>` +
+        `<span class="ev-msg">${escapeHtml(label)}</span>` +
+        `</div>${detailHtml}`;
+
       const firstPending = this.#firstPendingEl();
       if (firstPending) this.listEl.insertBefore(li, firstPending);
       else this.listEl.appendChild(li);
-      this.listEl.scrollTop = this.listEl.scrollHeight;
+      if (!li.hidden) this.listEl.scrollTop = this.listEl.scrollHeight;
     }
 
     if (event.type === 'slydata.filtered') this.renderSly(event);
-    if (event.type === 'run.finished' || event.type === 'run.failed') this.stopLive();
+    if (event.type === 'run.finished' || event.type === 'run.failed' || event.type === 'run.cancelled') {
+      this.stopLive();
+    }
   }
 
   #updatePending(event) {
@@ -152,9 +194,12 @@ export class Timeline {
     li.className = `pending ${kind === 'consent' ? 'consent' : ''}`.trim();
     const time = new Date(now).toLocaleTimeString([], { hour12: false });
     li.innerHTML =
+      `<div class="ev-head">` +
       `<span class="t">${time}</span>` +
+      `<span class="ev-tag live">${kind === 'consent' ? 'consent' : 'live'}</span>` +
       `<span class="live-label">${escapeHtml(text)}</span> ` +
-      `<span class="elapsed">0.0s</span>`;
+      `<span class="elapsed">0.0s</span>` +
+      `</div>`;
     this.listEl.appendChild(li);
     this.listEl.scrollTop = this.listEl.scrollHeight;
     this.pending.set(key, {
@@ -200,15 +245,16 @@ export class Timeline {
 
   renderSly(event) {
     this.slyEl.innerHTML = `
-      <p>Destination network: <code>${escapeHtml(event.destination)}</code></p>
-      <p class="sent">Sent across boundary: ${event.sent.length
-        ? event.sent.map((k) => `<code>${escapeHtml(k)}</code>`).join(' ')
-        : 'nothing'}</p>
-      <p class="withheld">Withheld (deny-by-default): ${event.withheld.length
-        ? event.withheld.map((k) => `<code>${escapeHtml(k)}</code>`).join(' ')
-        : 'nothing held'}</p>
-      <p class="hint">Your BYOK key is never part of private context at all — it is
-        attached only to requests to your chosen router.</p>`;
+      <div class="sly-grid">
+        <div class="sly-row"><span class="sly-k">Destination</span><code>${escapeHtml(event.destination)}</code></div>
+        <div class="sly-row"><span class="sly-k">Sent</span><span class="sent">${event.sent.length
+          ? event.sent.map((k) => `<code class="pill-sent">${escapeHtml(k)}</code>`).join(' ')
+          : '<span class="hint">nothing</span>'}</span></div>
+        <div class="sly-row"><span class="sly-k">Withheld</span><span class="withheld">${event.withheld.length
+          ? event.withheld.map((k) => `<code class="pill-withheld">${escapeHtml(k)}</code>`).join(' ')
+          : '<span class="hint">nothing held</span>'}</span></div>
+      </div>
+      <p class="hint sly-note">BYOK API key is never placed in private context — it is attached only to requests to your chosen router.</p>`;
   }
 
   clear() {
