@@ -62,17 +62,29 @@ function showReport(markdown) {
  * categories, and severities, plus per-draft Copy buttons (text-node safe).
  */
 function enhanceReport(root) {
-  const priorityRe = /^(P[0-3])$/;
-  const categoryRe = /^(security|bug|feature|docs|question)$/i;
+  const priorityMap = {
+    p0: 'prio-p0', critical: 'prio-p0',
+    p1: 'prio-p1', high: 'prio-p1',
+    p2: 'prio-p2', medium: 'prio-p2',
+    p3: 'prio-p3', low: 'prio-p3',
+  };
+  const categoryMap = {
+    security: 'cat-security',
+    bug: 'cat-bug',
+    feature: 'cat-feature',
+    docs: 'cat-docs',
+    documentation: 'cat-docs',
+    question: 'cat-question',
+  };
   const severityRe = /^(critical|high|medium|info)$/i;
 
   for (const td of root.querySelectorAll('td')) {
     const t = td.textContent.trim();
-    if (priorityRe.test(t)) {
-      td.innerHTML = `<span class="pill prio-${t.toLowerCase()}">${escapeHtml(t)}</span>`;
-    } else if (categoryRe.test(t)) {
-      const lower = t.toLowerCase();
-      td.innerHTML = `<span class="pill cat-${lower}">${escapeHtml(lower)}</span>`;
+    const key = t.toLowerCase();
+    if (priorityMap[key]) {
+      td.innerHTML = `<span class="pill ${priorityMap[key]}">${escapeHtml(t)}</span>`;
+    } else if (categoryMap[key]) {
+      td.innerHTML = `<span class="pill ${categoryMap[key]}">${escapeHtml(key)}</span>`;
     }
   }
 

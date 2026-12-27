@@ -9,8 +9,8 @@ export function escapeHtml(text) {
 }
 
 function renderInline(escapedLine) {
-  // Split on inline code spans first so **bold** and [links](url) inside
-  // `code` are never transformed (collision-free; no sentinel characters).
+  // Split on inline code spans first so **bold**, *italic*, and [links](url)
+  // inside `code` are never transformed (collision-free; no sentinels).
   return escapedLine
     .split(/(`[^`]+`)/g)
     .map((part, idx) => {
@@ -22,7 +22,9 @@ function renderInline(escapedLine) {
           /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
           '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
         )
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+        .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/(?<!\*)\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?!\*)/g, '<em>$1</em>');
     })
     .join('');
 }
@@ -33,8 +35,18 @@ export function renderMarkdown(md) {
   let inTable = false;
   let tableHeaderDone = false;
   let listTag = null; // 'ul' | 'ol' | null
+  let inOlItem = false;
+  let inSubUl = false;
+  let prevWasOlLine = false;
   let inCode = false;
   let codeLines = [];
+
+  const peekNextNonEmpty = (fromIdx) => {
+    for (let j = fromIdx + 1; j < lines.length; j++) {
+      if (lines[j].trim() !== '') return lines[j];
+    }
+    return '';
+  };
 
   const closeTable = () => {
     if (inTable) {
@@ -43,14 +55,32 @@ export function renderMarkdown(md) {
       tableHeaderDone = false;
     }
   };
-  const closeList = () => {
-    if (listTag) {
-      html.push(`</${listTag}>`);
-      listTag = null;
+  const closeSubUl = () => {
+    if (inSubUl) {
+      html.push('</ul>');
+      inSubUl = false;
     }
   };
+  const closeOlItem = () => {
+    closeSubUl();
+    if (inOlItem) {
+      html[html.length - 1] = `${html[html.length - 1]}</li>`;
+      inOlItem = false;
+    }
+  };
+  const closeList = () => {
+    if (listTag === 'ol') {
+      closeOlItem();
+      html.push('</ol>');
+    } else if (listTag === 'ul') {
+      html.push('</ul>');
+    }
+    listTag = null;
+    prevWasOlLine = false;
+  };
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     const trimmed = line.trim();
 
     if (/^```/.test(trimmed)) {
@@ -86,22 +116,17 @@ export function renderMarkdown(md) {
     }
     closeTable();
 
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      closeList();
+      html.push('<hr>');
+      continue;
+    }
+
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);
     if (heading) {
       closeList();
       const level = heading[1].length;
       html.push(`<h${level}>${renderInline(heading[2])}</h${level}>`);
-      continue;
-    }
-
-    const ulMatch = /^[-*]\s+(.*)$/.exec(line);
-    if (ulMatch) {
-      if (listTag !== 'ul') {
-        closeList();
-        html.push('<ul>');
-        listTag = 'ul';
-      }
-      html.push(`<li>${renderInline(ulMatch[1])}</li>`);
       continue;
     }
 
@@ -111,13 +136,55 @@ export function renderMarkdown(md) {
         closeList();
         html.push('<ol>');
         listTag = 'ol';
+      } else {
+        closeOlItem();
       }
-      html.push(`<li>${renderInline(olMatch[1])}</li>`);
+      html.push(`<li>${renderInline(olMatch[1])}`);
+      inOlItem = true;
+      prevWasOlLine = true;
+      continue;
+    }
+
+    const indentedUlMatch = /^(?: +|\t)[-*]\s+(.*)$/.exec(line);
+    const ulMatch = /^[-*]\s+(.*)$/.exec(line);
+    if (listTag === 'ol' && (indentedUlMatch || (ulMatch && (prevWasOlLine || inSubUl)))) {
+      const content = (indentedUlMatch ?? ulMatch)[1];
+      if (!inSubUl) {
+        html.push('<ul>');
+        inSubUl = true;
+      }
+      html.push(`<li>${renderInline(content)}</li>`);
+      prevWasOlLine = false;
+      continue;
+    }
+
+    if (ulMatch) {
+      if (listTag !== 'ul') {
+        closeList();
+        html.push('<ul>');
+        listTag = 'ul';
+      }
+      html.push(`<li>${renderInline(ulMatch[1])}</li>`);
+      prevWasOlLine = false;
+      continue;
+    }
+
+    if (!trimmed) {
+      // Keep an ordered list open across blank lines when followed by another
+      // ordered item or an indented sub-bullet (common in LLM outputs).
+      if (listTag === 'ol') {
+        const next = peekNextNonEmpty(i);
+        if (/^\d+\.\s+/.test(next) || /^(?: +|\t)[-*]\s+/.test(next)) {
+          prevWasOlLine = false;
+          continue;
+        }
+      }
+      closeList();
       continue;
     }
 
     closeList();
-    if (trimmed) html.push(`<p>${renderInline(line)}</p>`);
+    html.push(`<p>${renderInline(line)}</p>`);
   }
 
   if (inCode) {

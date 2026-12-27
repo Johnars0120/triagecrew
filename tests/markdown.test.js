@@ -72,3 +72,48 @@ test('renders fenced code blocks without inline parsing', () => {
   const html = renderMarkdown('```json\n{"a": "**raw**", "tag": "<b>"}\n```');
   assert.equal(html, '<pre><code>{&quot;a&quot;: &quot;**raw**&quot;, &quot;tag&quot;: &quot;&lt;b&gt;&quot;}</code></pre>');
 });
+
+test('renders horizontal rules, italic text, and bold-italic text safely', () => {
+  const html = renderMarkdown([
+    'Before',
+    '---',
+    '*"Thank you for reporting"* and ***urgent*** and 2 * 3 * 4',
+    '***',
+    'After',
+  ].join('\n'));
+
+  assert.match(html, /<p>Before<\/p>\n<hr>\n/);
+  assert.match(html, /<em>&quot;Thank you for reporting&quot;<\/em>/);
+  assert.match(html, /<strong><em>urgent<\/em><\/strong>/);
+  assert.match(html, /2 \* 3 \* 4/);
+  assert.match(html, /<hr>\n<p>After<\/p>/);
+});
+
+test('keeps ordered list continuous across nested bullets and blank lines', () => {
+  const html = renderMarkdown([
+    '1. **#412:**',
+    '- *"First reply"*',
+    '',
+    '1. **#415:**',
+    '  - *"Second reply"*',
+    '',
+    'After list',
+  ].join('\n'));
+
+  assert.equal((html.match(/<ol>/g) ?? []).length, 1);
+  assert.equal((html.match(/<\/ol>/g) ?? []).length, 1);
+  assert.match(html, /<li><strong>#412:<\/strong>\n<ul>\n<li><em>&quot;First reply&quot;<\/em><\/li>\n<\/ul><\/li>/);
+  assert.match(html, /<li><strong>#415:<\/strong>\n<ul>\n<li><em>&quot;Second reply&quot;<\/em><\/li>\n<\/ul><\/li>/);
+  assert.match(html, /<\/ol>\n<p>After list<\/p>/);
+});
+
+test('separates top-level unordered list after blank line from ordered list', () => {
+  const html = renderMarkdown([
+    '1. First',
+    '2. Second',
+    '',
+    '- Unrelated bullet',
+  ].join('\n'));
+
+  assert.match(html, /<ol>\n<li>First<\/li>\n<li>Second<\/li>\n<\/ol>\n<ul>\n<li>Unrelated bullet<\/li>\n<\/ul>/);
+});
