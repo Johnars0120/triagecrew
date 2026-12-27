@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TriageCrew — an open agentic website for OSS maintainers</title>
+<meta name="description" content="Issue triage by a portable agent network running in your browser, with cross-site security review. Built for the Open Agentic Web Challenge.">
+<link rel="stylesheet" href="ui/styles.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>TriageCrew</h1>
+    <p>An open agentic website for OSS maintainers — networks as data, your browser as the runtime, consent as the boundary.</p>
+  </div>
+  <div class="header-meta">
+    <span id="mode-indicator" class="badge">Demo mode</span>
+    <a href="agent-manifest.json">agent-manifest.json</a>
+    <a href="networks/maintainer_triage.network.json">network definition</a>
+    <a href="https://github.com/cognizant-ai-labs/agentic-web/blob/main/docs/worldwide_agentic_web_mvp_spec.md">MVP spec</a>
+  </div>
+</header>
+
+<main>
+  <section class="panel" id="control-panel">
+    <h2>Triage a repository</h2>
+    <label for="repo-input">GitHub repository</label>
+    <div class="row">
+      <input id="repo-input" type="text" value="demo/sample" spellcheck="false"
+             placeholder="owner/repo">
+      <button id="run-btn" class="primary">Run triage</button>
+    </div>
+    <div class="chips">
+      <button class="chip" data-repo="demo/sample">demo/sample (bundled data)</button>
+      <button class="chip" data-repo="mozilla-ai/otari">mozilla-ai/otari</button>
+      <button class="chip" data-repo="cognizant-ai-labs/agentic-web">cognizant-ai-labs/agentic-web</button>
+    </div>
+    <p class="hint">Demo mode simulates reasoning over real GitHub data — no key needed.
+      Add a BYOK key below for real LLM inference.</p>
+
+    <h2>Inference</h2>
+    <div id="settings"></div>
+
+    <h2>Load any agentic website</h2>
+    <label for="peer-input">Peer network URL</label>
+    <div class="row">
+      <input id="peer-input" type="url" spellcheck="false"
+             placeholder="https://example.com/agents/network_name">
+      <button id="peer-btn">Load &amp; run</button>
+    </div>
+    <p class="hint">Paste another entrant's peer-network URL. It is fetched after your
+      consent, validated, and run locally under your router and limits.</p>
+
+    <h2>Conformance self-tests</h2>
+    <button id="selftest-btn">Run self-tests</button>
+    <ul id="selftest-results" class="selftest"></ul>
+
+    <h2>Execution budget</h2>
+    <div id="budget-meter" class="budget">Not running</div>
+    <button id="export-btn" class="ghost">Export event log (JSON)</button>
+  </section>
+
+  <section class="panel" id="stage-panel">
+    <h2>Agent network</h2>
+    <div id="graph"></div>
+    <h2>Report</h2>
+    <article id="report" class="report">
+      <p class="hint">Run a triage to see the report here. Watch the graph and timeline:
+        every delegation, consent decision, and boundary crossing is observable.</p>
+    </article>
+  </section>
+
+  <section class="panel" id="observe-panel">
+    <h2>Timeline</h2>
+    <ol id="timeline" class="timeline"></ol>
+    <h2>Private context boundary</h2>
+    <div id="sly-panel" class="sly">
+      <p class="hint">When a peer network runs, this panel proves exactly which
+        private-context fields crossed the site boundary (deny-by-default).</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Built spec-first with Kiro for the
+    <a href="https://cognizant-agenticweb.devpost.com/">Open Agentic Web Challenge</a>.
+    Networks are data-only JSON (Neuro SAN schema); the runtime is vanilla ES modules.
+    Your BYOK key never leaves this browser except to your chosen router.</p>
+</footer>
+
+<dialog id="consent-dialog">
+  <h3>Contact another site?</h3>
+  <p id="consent-purpose"></p>
+  <p class="hint" id="consent-details"></p>
+  <p>Destination origin: <code id="consent-origin"></code></p>
+  <div class="row end">
+    <button id="consent-deny" class="ghost">Deny</button>
+    <button id="consent-allow" class="primary">Allow for this session</button>
+  </div>
+</dialog>
+
+<script type="module" src="ui/app.js"></script>
+</body>
+</html>
