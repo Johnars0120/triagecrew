@@ -76,6 +76,27 @@ export class FakeLLM {
     }
   }
 
+  /** Simulated streaming: emit the scripted answer in word chunks. */
+  async chatStream({ messages, agentName, onDelta, signal }) {
+    const reply = await this.chat({ messages, agentName });
+    if (reply.content) {
+      const chunks = reply.content.match(/\S+\s*/g) ?? [reply.content];
+      for (const chunk of chunks) {
+        if (signal?.aborted) {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+        onDelta?.({ contentDelta: chunk });
+        await new Promise((resolve) => setTimeout(resolve, 4));
+      }
+    }
+    for (const [index, tc] of (reply.toolCalls ?? []).entries()) {
+      onDelta?.({ toolCallDelta: { index, name: tc.name } });
+    }
+    return reply;
+  }
+
   #coordinator(messages) {
     const results = toolResults(messages);
     const byName = Object.fromEntries(results.map((r) => [r.name, r.data]));

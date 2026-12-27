@@ -17,6 +17,7 @@ import { Graph } from './graph.js';
 import { Timeline } from './timeline.js';
 import { renderSettings, loadSettings } from './settings.js';
 import { renderMarkdown, escapeHtml } from './markdown.js';
+import { initPlayground } from './playground.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -163,11 +164,30 @@ events.on('*', (event) => {
   if (event.type === 'agent.responded' || event.type === 'agent.failed') {
     graph.markInactive(event.agent);
   }
+  if (event.type === 'agent.streaming') renderStreamPreview(event);
+  if (event.type === 'run.finished' || event.type === 'run.failed') hideStreamPreview();
   if (event.type === 'budget.updated') renderBudget(event.budget);
   if (event.type === 'peer.loaded') {
     graph.setPeerAgents(event.agents, event.origin, event.peer, event.agentMeta);
   }
 });
+
+function renderStreamPreview(event) {
+  const box = $('#stream-preview');
+  if (!box) return;
+  box.hidden = false;
+  $('#stream-agent').textContent = event.toolCall
+    ? `${event.agent} → ${event.toolCall}`
+    : event.agent;
+  const textEl = $('#stream-text');
+  textEl.textContent = event.preview ?? '';
+  textEl.scrollTop = textEl.scrollHeight;
+}
+
+function hideStreamPreview() {
+  const box = $('#stream-preview');
+  if (box) box.hidden = true;
+}
 
 // --- Consent dialog ---------------------------------------------------------
 
@@ -705,5 +725,61 @@ for (const segBtn of document.querySelectorAll('.seg-btn')) {
     timeline.setFilter(segBtn.dataset.filter);
   });
 }
+
+async function runEditedNetwork(definition) {
+  if (isRunning) return;
+  const repo = $('#repo-input').value.trim() || 'demo/sample';
+  const knownPeers = Object.keys(links?.networks?.maintainer_triage ?? {});
+  const { agents, frontAgent } = validateNetwork(definition, {
+    knownPeers,
+    knownActions: actions.names(),
+  });
+  // Keep the maintainer_triage identity so symbolic peer bindings resolve.
+  const editedNetwork = { definition, agents, frontAgent, name: 'maintainer_triage' };
+  runAbort = new AbortController();
+  setRunningState(true);
+  timeline.clear();
+  graph.resetPeers();
+  graph.setNetwork(editedNetwork);
+  runEventsStart = events.log.length;
+  lastBudgetSnapshot = null;
+  $('#report-actions').hidden = true;
+  $('#trust-receipt').hidden = true;
+  try {
+    const ctx = buildContext(runAbort.signal);
+    activeBudget = ctx.budget;
+    renderBudget(ctx.budget.snapshot());
+    events.emit('run.started', { mode: settings.mode, input: `playground network on ${repo}` });
+    const report = await runNetwork(
+      ctx,
+      editedNetwork,
+      `Triage the GitHub repository ${repo}. Fetch its open issues and produce the triage report.`,
+    );
+    showReport(report);
+    lastBudgetSnapshot = ctx.budget.snapshot();
+    renderBudget(lastBudgetSnapshot);
+    events.emit('run.finished', {});
+    renderReceipt();
+  } catch (err) {
+    if (err instanceof RunCancelledError || err?.name === 'AbortError') {
+      events.emit('run.cancelled', {});
+      showNoticeCard('Run stopped', 'You cancelled this run before completion. No further model or peer calls were made.');
+    } else {
+      events.emit('run.failed', { message: err.message });
+      showErrorCard(err, { repo });
+    }
+  } finally {
+    setRunningState(false);
+    activeBudget = null;
+    hideStreamPreview();
+    if (localNetwork) graph.setNetwork(localNetwork);
+  }
+}
+
+initPlayground({
+  actions,
+  knownPeers: () => Object.keys(links?.networks?.maintainer_triage ?? {}),
+  runEditedNetwork,
+});
 
 boot();

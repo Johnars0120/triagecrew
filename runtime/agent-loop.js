@@ -80,11 +80,13 @@ async function runAgent(ctx, network, agent, input, depth) {
         depth,
         step: step + 1,
       });
-      const reply = await ctx.llm.chat({
+      const reply = await chatWithStreaming(ctx, {
         messages,
         tools,
         agentName: agent.name,
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        networkName,
+        origin,
+        depth,
       });
       throwIfAborted(ctx.signal);
       if (!reply.toolCalls?.length) {
@@ -140,6 +142,40 @@ async function runAgent(ctx, network, agent, input, depth) {
     });
     throw normalized;
   }
+}
+
+/**
+ * Prefer streaming inference when the LLM client supports it, forwarding
+ * deltas as agent.streaming events for live UI preview. The assembled reply
+ * is identical in shape to a non-streaming chat() result.
+ */
+async function chatWithStreaming(ctx, { messages, tools, agentName, networkName, origin, depth }) {
+  const signalPart = ctx.signal ? { signal: ctx.signal } : {};
+  if (typeof ctx.llm.chatStream !== 'function' || ctx.streaming === false) {
+    return ctx.llm.chat({ messages, tools, agentName, ...signalPart });
+  }
+  let preview = '';
+  let lastEmitAt = 0;
+  return ctx.llm.chatStream({
+    messages,
+    tools,
+    agentName,
+    ...signalPart,
+    onDelta: ({ contentDelta, toolCallDelta }) => {
+      if (contentDelta) preview = (preview + contentDelta).slice(-4000);
+      const now = Date.now();
+      if (now - lastEmitAt < 60 && !toolCallDelta) return;
+      lastEmitAt = now;
+      ctx.events.emit('agent.streaming', {
+        agent: agentName,
+        network: networkName,
+        origin,
+        depth,
+        preview,
+        ...(toolCallDelta ? { toolCall: toolCallDelta.name } : {}),
+      });
+    },
+  });
 }
 
 function buildFunctionSchemas(ctx, network, agent) {

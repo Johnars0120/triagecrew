@@ -81,6 +81,26 @@
         <ul id="selftest-results" class="selftest"></ul>
       </div>
     </details>
+
+    <details class="collapsible" id="playground-details">
+      <summary>
+        <span>Network playground</span>
+        <span class="summary-pill">edit · validate · run</span>
+      </summary>
+      <div class="collapsible-body">
+        <p class="hint">Networks are data. Edit this definition, watch the same
+          validator peers face check it live, then run your version — or copy a
+          share link that carries the network in the URL.</p>
+        <textarea id="playground-editor" rows="14" spellcheck="false"
+          aria-label="Agent network definition JSON"></textarea>
+        <div id="playground-status" class="playground-status"></div>
+        <div class="row">
+          <button id="playground-run-btn" class="primary" type="button" disabled>Run edited network</button>
+          <button id="playground-share-btn" class="ghost" type="button">Copy share link</button>
+          <button id="playground-reset-btn" class="ghost" type="button">Reset</button>
+        </div>
+      </div>
+    </details>
   </section>
 
   <section class="panel" id="stage-panel">
@@ -97,6 +117,10 @@
         <button id="copy-report-btn" class="ghost" type="button">Copy markdown</button>
         <button id="download-report-btn" class="ghost" type="button">Download .md</button>
       </div>
+    </div>
+    <div id="stream-preview" class="stream-preview" hidden>
+      <div class="stream-head"><span class="stream-dot"></span><span id="stream-agent"></span><span class="hint">streaming…</span></div>
+      <pre id="stream-text"></pre>
     </div>
     <article id="report" class="report">
       <div class="empty-state">

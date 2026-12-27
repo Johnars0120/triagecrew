@@ -175,6 +175,123 @@ export class OpenAICompatibleLLM {
     }));
     return { content: message.content ?? null, toolCalls };
   }
+
+  /**
+   * Streaming variant: SSE deltas assembled into the same result shape as
+   * chat(). onDelta receives { contentDelta, toolCallDelta } as tokens arrive.
+   * Falls back to chat() when the router/browser gives no readable stream.
+   */
+  async chatStream({ messages, tools, signal, onDelta }) {
+    let res;
+    try {
+      res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: this.model,
+          messages,
+          stream: true,
+          ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+        }),
+        ...(signal ? { signal } : {}),
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      const safeErr = redactSecret(err.message, this.apiKey);
+      throw new LLMError(
+        `Could not reach LLM router at ${this.baseUrl}: ${safeErr}\n` +
+        'Hint: Check your internet connection, Base URL, and that the router allows browser CORS requests (or switch to Demo mode).',
+      );
+    }
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      const { message, hint } = formatLLMHttpError({
+        status: res.status,
+        detail,
+        baseUrl: this.baseUrl,
+        model: this.model,
+        apiKey: this.apiKey,
+      });
+      throw new LLMError(message, { status: res.status, hint });
+    }
+    if (!res.body?.getReader) {
+      // No readable stream (older browser or non-streaming router): the
+      // request already went out with stream:true, so retry non-streaming.
+      return this.chat({ messages, tools, signal });
+    }
+    return readChatStream(res.body, onDelta, this.apiKey);
+  }
+}
+
+/**
+ * Parse an OpenAI-compatible SSE stream body into { content, toolCalls }.
+ * Exported for tests. Tool-call deltas are assembled by index.
+ */
+export async function readChatStream(body, onDelta, apiKey = '') {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  const toolCallsByIndex = new Map();
+
+  const handlePayload = (payload) => {
+    if (payload === '[DONE]') return;
+    let data;
+    try {
+      data = JSON.parse(payload);
+    } catch {
+      return; // tolerate keep-alive / partial lines
+    }
+    if (data?.error) {
+      const summary = extractErrorSummary(
+        typeof data.error === 'string' ? data.error : JSON.stringify(data.error),
+        apiKey,
+      );
+      throw new LLMError(`LLM router returned an error: ${summary}`);
+    }
+    const delta = data.choices?.[0]?.delta;
+    if (!delta) return;
+    if (delta.content) {
+      content += delta.content;
+      onDelta?.({ contentDelta: delta.content });
+    }
+    for (const tc of delta.tool_calls ?? []) {
+      const index = tc.index ?? 0;
+      const existing = toolCallsByIndex.get(index) ?? { id: '', name: '', argumentsText: '' };
+      if (tc.id) existing.id = tc.id;
+      if (tc.function?.name) existing.name += tc.function.name;
+      if (tc.function?.arguments) existing.argumentsText += tc.function.arguments;
+      toolCallsByIndex.set(index, existing);
+      onDelta?.({ toolCallDelta: { index, name: existing.name } });
+    }
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newline;
+    while ((newline = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line.startsWith('data:')) handlePayload(line.slice(5).trim());
+    }
+  }
+  buffer += decoder.decode();
+  const tail = buffer.trim();
+  if (tail.startsWith('data:')) handlePayload(tail.slice(5).trim());
+
+  const toolCalls = [...toolCallsByIndex.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, tc]) => ({
+      id: tc.id || `call-${tc.name}`,
+      name: tc.name,
+      arguments: safeParse(tc.argumentsText),
+    }));
+  return { content: content || null, toolCalls };
 }
 
 function safeParse(text) {
