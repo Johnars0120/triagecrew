@@ -405,13 +405,18 @@ async function runPeerFromUrl() {
 
     const { sent, withheld } = filterSlyData(ctx.slyData, name, ctx.allowRules);
     const preview = { destination: name, sent: Object.keys(sent), withheld };
-    await consent.request(
-      origin,
-      `Load and run the "${name}" agent network published by ${origin}, locally in your browser`,
-      'No issue text, API key, or private context leaves this browser when fetching the peer network. ' +
-        'Only public GET requests retrieve its manifest and definition JSON, which then run locally under your router and limits.',
-      preview,
-    );
+    ctx.budget.pause?.();
+    try {
+      await consent.request(
+        origin,
+        `Load and run the "${name}" agent network published by ${origin}, locally in your browser`,
+        'No issue text, API key, or private context leaves this browser when fetching the peer network. ' +
+          'Only public GET requests retrieve its manifest and definition JSON, which then run locally under your router and limits.',
+        preview,
+      );
+    } finally {
+      ctx.budget.resume?.();
+    }
     if (runAbort.signal.aborted) throw new RunCancelledError();
 
     ctx.budget.chargeRemoteCall();
@@ -582,14 +587,15 @@ function budgetBar(label, value, max, display) {
 }
 
 function renderBudget(budget) {
-  const { counts, limits, elapsedMs } = budget;
+  const { counts, limits, elapsedMs, paused } = budget;
   const elapsedS = elapsedMs / 1000;
   const limitS = limits.maxElapsedMs / 1000;
+  const elapsedLabel = paused ? 'Elapsed (paused for consent)' : 'Elapsed';
   $('#budget-meter').innerHTML = [
     budgetBar('Invocations', counts.invocations, limits.maxInvocations, `${counts.invocations}/${limits.maxInvocations}`),
     budgetBar('Remote calls', counts.remoteCalls, limits.maxRemoteCalls, `${counts.remoteCalls}/${limits.maxRemoteCalls}`),
     budgetBar('Depth', counts.maxDepthSeen, limits.maxDepth, `${counts.maxDepthSeen}/${limits.maxDepth}`),
-    budgetBar('Elapsed', elapsedS, limitS, `${elapsedS.toFixed(1)}s/${limitS}s`),
+    budgetBar(elapsedLabel, elapsedS, limitS, `${elapsedS.toFixed(1)}s/${limitS}s`),
   ].join('');
 }
 

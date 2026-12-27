@@ -147,7 +147,11 @@ button:disabled { opacity: .55; cursor: wait; }
 .hint { color: var(--muted); font-size: 12.5px; margin: 6px 0; }
 
 .settings-grid { display: grid; gap: 8px; }
-.settings-grid .row { align-items: center; }
+.settings-grid .row { align-items: center; gap: 14px; }
+.settings-grid .row label { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 0; color: var(--text); cursor: pointer; }
+.byok-fields { display: grid; gap: 8px; }
+.byok-fields label { display: grid; gap: 4px; margin-bottom: 0; }
+.byok-fields input, .byok-fields select { width: 100%; }
 
 .summary-pill {
   display: inline-block;

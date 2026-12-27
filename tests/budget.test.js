@@ -48,4 +48,42 @@ test('snapshot reports counts and limits', () => {
   assert.equal(snap.counts.invocations, 1);
   assert.equal(snap.counts.remoteCalls, 1);
   assert.equal(snap.limits.maxInvocations, 40);
+  assert.equal(snap.paused, false);
+});
+
+test('pause and resume exclude human wait time from elapsed budget', () => {
+  let now = 0;
+  const budget = new Budget({ maxElapsedMs: 1000 }, () => now);
+  now = 400;
+  budget.pause();
+  assert.equal(budget.snapshot().paused, true);
+  now = 600_400; // 10 minutes waiting on user consent
+  budget.checkElapsed();
+  assert.equal(budget.elapsedMs(), 400);
+  assert.equal(budget.snapshot().pausedMs, 600_000);
+  budget.resume();
+  assert.equal(budget.snapshot().paused, false);
+  now = 600_900; // 500ms active time later -> 900ms total active (< 1000ms)
+  budget.checkElapsed();
+  assert.equal(budget.elapsedMs(), 900);
+  now = 601_100; // 1100ms total active (> 1000ms)
+  assert.throws(() => budget.checkElapsed(), BudgetExceededError);
+});
+
+test('nested pause and resume release only when all callers resume', () => {
+  let now = 0;
+  const budget = new Budget({ maxElapsedMs: 500 }, () => now);
+  budget.pause();
+  now = 1000;
+  budget.pause();
+  now = 2000;
+  budget.resume();
+  assert.equal(budget.snapshot().paused, true);
+  assert.equal(budget.elapsedMs(), 0);
+  now = 3000;
+  budget.resume();
+  assert.equal(budget.snapshot().paused, false);
+  assert.equal(budget.elapsedMs(), 0);
+  now = 3600;
+  assert.throws(() => budget.checkElapsed(), BudgetExceededError);
 });

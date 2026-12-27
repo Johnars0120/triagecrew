@@ -311,3 +311,60 @@ test('peer consent request includes sly_data preview and accurate fetch wording'
   });
   assert.match(capturedReq.details, /No issue text, API key, or private context leaves this browser/);
 });
+
+test('waiting on consent dialog pauses elapsed budget so run completes after user allows', async () => {
+  let now = 0;
+  const budget = new Budget({ maxElapsedMs: 5000 }, () => now);
+  const events = new EventBus();
+  const consent = new ConsentManager(async () => {
+    now += 640_000; // Simulate user taking 10+ minutes to click Allow
+    return true;
+  }, events);
+  const network = makeLocalNetwork(
+    {
+      metadata: { description: 'consent pause test' },
+      tools: [{ name: 'coord', function: { description: 'c' }, instructions: 'c', tools: ['security_review'] }],
+    },
+    { knownPeers: ['security_review'] },
+  );
+  const peerFiles = {
+    'https://peer.example/sec/agent-manifest.json': {
+      networks: [{ name: 'security_review', front_man: 'sec_front', hocon: 'sec.json' }],
+    },
+    'https://peer.example/sec/sec.json': {
+      metadata: { description: 'peer' },
+      tools: [{ name: 'sec_front', function: { description: 'front' }, instructions: 'i', tools: [] }],
+    },
+  };
+  const fetchFn = async (url) => ({
+    ok: url in peerFiles,
+    status: url in peerFiles ? 200 : 404,
+    json: async () => peerFiles[url],
+  });
+  const llm = {
+    async chat({ messages, agentName }) {
+      if (agentName === 'coord' && !messages.some((m) => m.role === 'tool')) {
+        return { content: null, toolCalls: [{ id: '1', name: 'security_review', arguments: {} }] };
+      }
+      if (agentName === 'sec_front') return { content: JSON.stringify({ ok: true }), toolCalls: [] };
+      return { content: 'completed', toolCalls: [] };
+    },
+  };
+
+  const result = await runNetwork(
+    {
+      llm,
+      actions: new SiteActionRegistry(),
+      events,
+      budget,
+      consent,
+      fetchFn,
+      links: { networks: { test_net: { security_review: 'https://peer.example/sec/security_review' } } },
+    },
+    network,
+    'go',
+  );
+  assert.equal(result, 'completed');
+  assert.equal(budget.snapshot().paused, false);
+  assert.equal(budget.elapsedMs(), 0);
+});

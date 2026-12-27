@@ -1,5 +1,7 @@
 // Execution budget: finite limits on composition depth, agent invocations,
-// remote (peer) calls, and elapsed time. Spec MVP 0.3 §3.1 "Bound execution".
+// remote (peer) calls, and active elapsed time (paused while waiting on user
+// consent dialogs so human review time never causes a timeout).
+// Spec MVP 0.3 §3.1 "Bound execution".
 
 export class BudgetExceededError extends Error {
   constructor(kind, limit) {
@@ -18,11 +20,38 @@ export const DEFAULT_LIMITS = Object.freeze({
 });
 
 export class Budget {
+  #pausedMs = 0;
+  #pauseStartedAt = null;
+  #pauseCount = 0;
+
   constructor(limits = {}, now = () => Date.now()) {
     this.limits = { ...DEFAULT_LIMITS, ...limits };
     this.now = now;
     this.startedAt = now();
     this.counts = { invocations: 0, remoteCalls: 0, maxDepthSeen: 0 };
+  }
+
+  /** Pause elapsed-time accounting while waiting for user consent. */
+  pause() {
+    if (this.#pauseCount === 0) this.#pauseStartedAt = this.now();
+    this.#pauseCount += 1;
+  }
+
+  /** Resume elapsed-time accounting after a consent wait resolves or rejects. */
+  resume() {
+    if (this.#pauseCount === 0) return;
+    this.#pauseCount -= 1;
+    if (this.#pauseCount === 0 && this.#pauseStartedAt !== null) {
+      this.#pausedMs += Math.max(0, this.now() - this.#pauseStartedAt);
+      this.#pauseStartedAt = null;
+    }
+  }
+
+  elapsedMs() {
+    const activePause = this.#pauseStartedAt !== null
+      ? Math.max(0, this.now() - this.#pauseStartedAt)
+      : 0;
+    return Math.max(0, this.now() - this.startedAt - this.#pausedMs - activePause);
   }
 
   chargeInvocation(depth) {
@@ -50,16 +79,21 @@ export class Budget {
   }
 
   #checkElapsed() {
-    if (this.now() - this.startedAt > this.limits.maxElapsedMs) {
+    if (this.elapsedMs() > this.limits.maxElapsedMs) {
       throw new BudgetExceededError('elapsed time (ms)', this.limits.maxElapsedMs);
     }
   }
 
   snapshot() {
+    const activePause = this.#pauseStartedAt !== null
+      ? Math.max(0, this.now() - this.#pauseStartedAt)
+      : 0;
     return {
       limits: { ...this.limits },
       counts: { ...this.counts },
-      elapsedMs: this.now() - this.startedAt,
+      elapsedMs: this.elapsedMs(),
+      paused: this.#pauseCount > 0,
+      pausedMs: this.#pausedMs + activePause,
     };
   }
 }

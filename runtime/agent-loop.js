@@ -247,13 +247,18 @@ async function runPeerNetwork(ctx, peerUrl, peerName, args, depth) {
   const { sent, withheld } = filterSlyData(ctx.slyData ?? {}, peerName, ctx.allowRules ?? {});
   const preview = { destination: peerName, sent: Object.keys(sent), withheld };
 
-  await ctx.consent.request(
-    origin,
-    `Load and run the "${peerName}" agent network published by ${origin}, locally in your browser`,
-    'No issue text, API key, or private context leaves this browser when fetching the peer network. ' +
-      'Only public GET requests retrieve its manifest and definition JSON, which then run locally under your router and limits.',
-    preview,
-  );
+  ctx.budget.pause?.();
+  try {
+    await ctx.consent.request(
+      origin,
+      `Load and run the "${peerName}" agent network published by ${origin}, locally in your browser`,
+      'No issue text, API key, or private context leaves this browser when fetching the peer network. ' +
+        'Only public GET requests retrieve its manifest and definition JSON, which then run locally under your router and limits.',
+      preview,
+    );
+  } finally {
+    ctx.budget.resume?.();
+  }
   throwIfAborted(ctx.signal);
   ctx.budget.chargeRemoteCall();
   const peer = await loadPeerNetwork(peerUrl, {
