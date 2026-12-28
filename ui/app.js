@@ -18,6 +18,8 @@ import { Timeline } from './timeline.js';
 import { renderSettings, loadSettings } from './settings.js';
 import { renderMarkdown, escapeHtml } from './markdown.js';
 import { initPlayground } from './playground.js';
+import { loadHistory, addRun, removeRun, compareRuns } from '../runtime/history.js';
+import { initLangToggle } from './i18n.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -387,6 +389,7 @@ async function runTriage(overrideRepo) {
       `Triage the GitHub repository ${repo}. Fetch its open issues and produce the triage report.`,
     );
     showReport(report);
+    recordHistory(repo, report, ctx);
     lastBudgetSnapshot = ctx.budget.snapshot();
     renderBudget(lastBudgetSnapshot);
     events.emit('run.finished', {});
@@ -756,6 +759,7 @@ async function runEditedNetwork(definition) {
       `Triage the GitHub repository ${repo}. Fetch its open issues and produce the triage report.`,
     );
     showReport(report);
+    recordHistory(repo, report, ctx);
     lastBudgetSnapshot = ctx.budget.snapshot();
     renderBudget(lastBudgetSnapshot);
     events.emit('run.finished', {});
@@ -775,6 +779,93 @@ async function runEditedNetwork(definition) {
     if (localNetwork) graph.setNetwork(localNetwork);
   }
 }
+
+// --- Run history ------------------------------------------------------------
+
+function recordHistory(repo, report, ctx) {
+  try {
+    addRun(localStorage, {
+      repo,
+      mode: settings.mode,
+      model: settings.mode === 'byok' ? settings.model : 'demo-simulated',
+      report,
+      budget: ctx.budget.snapshot(),
+    });
+    renderHistory();
+  } catch {
+    // History is best-effort (storage full/blocked must not break a run).
+  }
+}
+
+function renderHistory() {
+  const list = $('#history-list');
+  if (!list) return;
+  const history = loadHistory(localStorage);
+  $('#history-status').textContent = `${history.length} run${history.length === 1 ? '' : 's'}`;
+  list.innerHTML = history.map((entry) => `
+    <li class="history-item">
+      <label>
+        <input type="checkbox" class="history-pick" value="${escapeHtml(entry.id)}">
+        <strong>${escapeHtml(entry.repo)}</strong>
+        <span class="hint">${new Date(entry.at).toLocaleString()} · ${escapeHtml(entry.mode)}${entry.model ? ` · ${escapeHtml(entry.model)}` : ''}</span>
+      </label>
+      <span class="history-actions">
+        <button class="ghost" type="button" data-view="${escapeHtml(entry.id)}">View</button>
+        <button class="ghost" type="button" data-del="${escapeHtml(entry.id)}">Delete</button>
+      </span>
+    </li>`).join('') || '<li class="hint">No runs yet.</li>';
+
+  list.querySelectorAll('[data-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const entry = loadHistory(localStorage).find((e) => e.id === btn.dataset.view);
+      if (entry) showReport(entry.report);
+    });
+  });
+  list.querySelectorAll('[data-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      removeRun(localStorage, btn.dataset.del);
+      renderHistory();
+    });
+  });
+  list.querySelectorAll('.history-pick').forEach((box) => {
+    box.addEventListener('change', renderHistoryCompare);
+  });
+  renderHistoryCompare();
+}
+
+function renderHistoryCompare() {
+  const out = $('#history-compare');
+  if (!out) return;
+  const picked = [...document.querySelectorAll('.history-pick:checked')].map((b) => b.value);
+  if (picked.length !== 2) {
+    out.innerHTML = picked.length ? '<span class="hint">Pick one more run to compare.</span>' : '';
+    return;
+  }
+  const history = loadHistory(localStorage);
+  const [a, b] = picked.map((id) => history.find((e) => e.id === id)).filter(Boolean);
+  if (!a || !b) return;
+  const [older, newer] = a.at <= b.at ? [a, b] : [b, a];
+  const diff = compareRuns(older, newer);
+  const lines = [
+    ...diff.changed.map((c) => `#${c.issue}: ${c.from.category}/${c.from.priority} → ${c.to.category}/${c.to.priority}`),
+    ...diff.added.map((c) => `#${c.issue}: new (${c.category}/${c.priority})`),
+    ...diff.resolved.map((c) => `#${c.issue}: gone (was ${c.category}/${c.priority})`),
+  ];
+  out.innerHTML = lines.length
+    ? `<strong>Changes ${escapeHtml(older.repo)}:</strong><ul class="pg-problems">${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul>`
+    : '<span class="pg-ok">No classification changes between these runs.</span>';
+}
+
+$('#history-export-btn')?.addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(loadHistory(localStorage), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'triagecrew-history.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+renderHistory();
+initLangToggle();
 
 const playground = initPlayground({
   actions,

@@ -16,9 +16,10 @@
       <h1>TriageCrew</h1>
       <span id="mode-indicator" class="badge demo">Demo mode</span>
     </div>
-    <p>An open agentic website for OSS maintainers — networks as data, your browser as the runtime, consent as the boundary.</p>
+    <p data-i18n>An open agentic website for OSS maintainers — networks as data, your browser as the runtime, consent as the boundary.</p>
   </div>
   <nav class="header-meta" aria-label="Published artifacts">
+    <button id="lang-toggle" class="ghost" type="button" aria-label="Switch language">中文</button>
     <a href="agent-manifest.json">agent-manifest.json</a>
     <a href="networks/maintainer_triage.network.json">network definition</a>
     <a href="links.json">links.json</a>
@@ -28,13 +29,13 @@
 
 <main>
   <section class="panel" id="control-panel">
-    <h2>Triage a repository</h2>
-    <label for="repo-input">GitHub repository</label>
+    <h2 data-i18n>Triage a repository</h2>
+    <label for="repo-input" data-i18n>GitHub repository</label>
     <div class="row">
       <input id="repo-input" type="text" value="demo/sample" spellcheck="false"
              placeholder="owner/repo">
-      <button id="run-btn" class="primary">Run triage</button>
-      <button id="stop-btn" class="danger-ghost" hidden>Stop</button>
+      <button id="run-btn" class="primary" data-i18n>Run triage</button>
+      <button id="stop-btn" class="danger-ghost" hidden data-i18n>Stop</button>
     </div>
     <div class="chips">
       <button class="chip" type="button" data-repo="demo/sample">demo/sample (bundled)</button>
@@ -43,48 +44,48 @@
     </div>
     <p class="hint">Demo mode simulates reasoning over real GitHub data — no key needed. Switch to BYOK below for real LLM inference.</p>
 
-    <h2>Inference</h2>
+    <h2 data-i18n>Inference</h2>
     <div id="settings"></div>
 
-    <h2>Execution budget</h2>
+    <h2 data-i18n>Execution budget</h2>
     <div id="budget-meter" class="budget">
-      <p class="hint budget-idle">Idle — limits enforce depth, invocations, remote calls, and elapsed time.</p>
+      <p class="hint budget-idle" data-i18n>Idle — limits enforce depth, invocations, remote calls, and elapsed time.</p>
     </div>
-    <button id="export-btn" class="ghost full-btn" type="button">Export event log (JSON)</button>
+    <button id="export-btn" class="ghost full-btn" type="button" data-i18n>Export event log (JSON)</button>
 
     <details class="collapsible" id="peer-details">
       <summary>
-        <span>Load any agentic website</span>
+        <span data-i18n>Load any agentic website</span>
         <span class="summary-pill">interop</span>
       </summary>
       <div class="collapsible-body">
-        <label for="peer-input">Peer network URL</label>
+        <label for="peer-input" data-i18n>Peer network URL</label>
         <div class="row">
           <input id="peer-input" type="url" spellcheck="false"
                  placeholder="https://example.com/agents/network_name">
-          <button id="peer-btn" type="button">Load &amp; run</button>
+          <button id="peer-btn" type="button" data-i18n>Load &amp; run</button>
         </div>
         <div class="chips">
-          <button class="chip" type="button" data-peer-url="https://cdn.jsdelivr.net/gh/Johnars0120/triagecrew-security@main/security_review">Use security_review (jsDelivr)</button>
+          <button class="chip" type="button" data-peer-url="https://cdn.jsdelivr.net/gh/Johnars0120/triagecrew-security@main/security_review" data-i18n>Use security_review (jsDelivr)</button>
         </div>
-        <p class="hint">Fetches manifest and definition JSON after your consent, checks sly_data rules, validates, and runs locally under your router and limits.</p>
+        <p class="hint" data-i18n>Fetches manifest and definition JSON after your consent, checks sly_data rules, validates, and runs locally under your router and limits.</p>
       </div>
     </details>
 
     <details class="collapsible" id="selftest-details">
       <summary>
-        <span>Conformance self-tests</span>
+        <span data-i18n>Conformance self-tests</span>
         <span id="selftest-status" class="summary-pill">6 checks</span>
       </summary>
       <div class="collapsible-body">
-        <button id="selftest-btn" type="button">Run self-tests</button>
+        <button id="selftest-btn" type="button" data-i18n>Run self-tests</button>
         <ul id="selftest-results" class="selftest"></ul>
       </div>
     </details>
 
     <details class="collapsible" id="playground-details">
       <summary>
-        <span>Network playground</span>
+        <span data-i18n>Network playground</span>
         <span class="summary-pill">edit · validate · run</span>
       </summary>
       <div class="collapsible-body">
@@ -95,27 +96,41 @@
           aria-label="Agent network definition JSON"></textarea>
         <div id="playground-status" class="playground-status"></div>
         <div class="row">
-          <button id="playground-run-btn" class="primary" type="button" disabled>Run edited network</button>
-          <button id="playground-share-btn" class="ghost" type="button">Copy share link</button>
-          <button id="playground-reset-btn" class="ghost" type="button">Reset</button>
+          <button id="playground-run-btn" class="primary" type="button" disabled data-i18n>Run edited network</button>
+          <button id="playground-share-btn" class="ghost" type="button" data-i18n>Copy share link</button>
+          <button id="playground-reset-btn" class="ghost" type="button" data-i18n>Reset</button>
         </div>
+      </div>
+    </details>
+
+    <details class="collapsible" id="history-details">
+      <summary>
+        <span data-i18n>Run history</span>
+        <span id="history-status" class="summary-pill">0 runs</span>
+      </summary>
+      <div class="collapsible-body">
+        <p class="hint">Last 20 runs, stored only in this browser. Tick two runs
+          of the same repo to compare classification changes.</p>
+        <ul id="history-list" class="history-list"></ul>
+        <div id="history-compare" class="playground-status"></div>
+        <button id="history-export-btn" class="ghost full-btn" type="button" data-i18n>Export history (JSON)</button>
       </div>
     </details>
   </section>
 
   <section class="panel" id="stage-panel">
     <div class="section-head">
-      <h2>Agent network</h2>
-      <span class="section-hint">Click any node to inspect</span>
+      <h2 data-i18n>Agent network</h2>
+      <span class="section-hint" data-i18n>Click any node to inspect</span>
     </div>
     <div id="graph"></div>
     <aside id="agent-inspector" class="inspector" hidden></aside>
 
     <div class="section-head report-head">
-      <h2>Report</h2>
+      <h2 data-i18n>Report</h2>
       <div class="row report-actions" id="report-actions" hidden>
-        <button id="copy-report-btn" class="ghost" type="button">Copy markdown</button>
-        <button id="download-report-btn" class="ghost" type="button">Download .md</button>
+        <button id="copy-report-btn" class="ghost" type="button" data-i18n>Copy markdown</button>
+        <button id="download-report-btn" class="ghost" type="button" data-i18n>Download .md</button>
       </div>
     </div>
     <div id="stream-preview" class="stream-preview" hidden>
@@ -124,7 +139,7 @@
     </div>
     <article id="report" class="report">
       <div class="empty-state">
-        <p class="empty-title">Ready to triage open issues</p>
+        <p class="empty-title" data-i18n>Ready to triage open issues</p>
         <ol class="empty-steps">
           <li><strong>Ground:</strong> fetches real issues via registered site action <code>fetch_issues</code>.</li>
           <li><strong>Delegate:</strong> runs <code>issue_classifier</code>, <code>priority_scorer</code>, and <code>reply_drafter</code> in your browser.</li>
@@ -137,18 +152,18 @@
 
   <section class="panel" id="observe-panel">
     <div class="section-head">
-      <h2>Private context boundary</h2>
+      <h2 data-i18n>Private context boundary</h2>
       <span class="summary-pill accent-green">deny-by-default</span>
     </div>
     <div id="sly-panel" class="sly">
-      <p class="hint">When a peer network runs, this panel proves exactly which private-context fields crossed the site boundary and which were withheld.</p>
+      <p class="hint" data-i18n>When a peer network runs, this panel proves exactly which private-context fields crossed the site boundary and which were withheld.</p>
     </div>
 
     <div class="section-head timeline-head">
-      <h2>Timeline</h2>
+      <h2 data-i18n>Timeline</h2>
       <div class="seg" role="group" aria-label="Filter timeline events">
-        <button type="button" class="seg-btn active" data-filter="all">All</button>
-        <button type="button" class="seg-btn" data-filter="boundary">Boundary</button>
+        <button type="button" class="seg-btn active" data-filter="all" data-i18n>All</button>
+        <button type="button" class="seg-btn" data-filter="boundary" data-i18n>Boundary</button>
       </div>
     </div>
     <ol id="timeline" class="timeline"></ol>
@@ -163,14 +178,14 @@
 </footer>
 
 <dialog id="consent-dialog">
-  <h3>Contact another site?</h3>
+  <h3 data-i18n>Contact another site?</h3>
   <p id="consent-purpose"></p>
   <p>Destination origin: <code id="consent-origin"></code></p>
   <p class="hint" id="consent-details"></p>
   <div id="consent-preview" class="consent-preview" hidden></div>
   <div class="row end">
-    <button id="consent-deny" class="ghost" type="button">Deny</button>
-    <button id="consent-allow" class="primary" type="button">Allow for this session</button>
+    <button id="consent-deny" class="ghost" type="button" data-i18n>Deny</button>
+    <button id="consent-allow" class="primary" type="button" data-i18n>Allow for this session</button>
   </div>
 </dialog>
 
